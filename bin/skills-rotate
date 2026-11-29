@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""skills-rotate - навыки без использования N дней убирает из списка сессии.
+
+Каждый навык в ~/.claude/skills - это строка описания в каждом запросе к модели.
+Навыки, которые давно не вызывались, переезжают в ~/.claude/skills-off и не
+тратят контекст; там же INDEX.md - список, чтобы найти и вернуть.
+Использование = вызов Skill или чтение файла навыка, по журналам сессий
+~/.claude/projects/**/*.jsonl. Новый или возвращённый навык получает N дней льготы.
+
+    skills-rotate              вхолостую: показать, что уберётся
+    skills-rotate --apply      перенести и обновить skills-off/INDEX.md
+    skills-rotate --back ИМЯ   вернуть навык в список
+Срок - переменная SKILLS_DAYS (по умолчанию 14).
+"""
+import datetime as dt
+import glob
+import json
+import os
+import re
+import sys
+import time
+
+H = os.path.expanduser("~/.claude")
+ON, OFF = H + "/skills", H + "/skills-off"
+STATE = OFF + "/skills-rotate.json"
+DAYS = int(os.environ.get("SKILLS_DAYS", 14))
+today = dt.date.today().isoformat()
+
+
+def names(d):
+    return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, "SKILL.md"))) if os.path.isdir(d) else []
+
+
+def desc(d, n):
+    t = open(os.path.join(d, n, "SKILL.md"), encoding="utf-8").read()
+    m = re.search(r"^description:\s*(.*?)\n(?=[a-z-]+:|---)", t, re.S | re.M)
+    return (re.sub(r"\s+", " ", m.group(1)).strip(' >"') if m else "")[:150]
+
+
+def write_index():
+    rows = ["- %s - %s" % (n, desc(OFF, n)) for n in names(OFF)]
+    open(OFF + "/INDEX.md", "w", encoding="utf-8").write(
+        "# Навыки вне списка сессии (skills-rotate, %d дней)\n\n"
+        "Вернуть: `skills-rotate --back ИМЯ`. Файлы: ~/.claude/skills-off/ИМЯ/SKILL.md\n\n" % DAYS
+        + "\n".join(rows) + "\n")
+
+
+def main():
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print(__doc__)
+        return 0
+    os.makedirs(OFF, exist_ok=True)
+    st = json.load(open(STATE)) if os.path.exists(STATE) else {"seen": {}}
+    seen = st.setdefault("seen", {})
+
+    def save():
+        json.dump(st, open(STATE, "w"), ensure_ascii=False, indent=1)
+
+    if "--back" in sys.argv:
+        n = sys.argv[sys.argv.index("--back") + 1]
+        os.rename(os.path.join(OFF, n), os.path.join(ON, n))
+        seen[n] = today
+        save()
+        write_index()
+        print("вернул", n)
+        return 0
+
+    last = st.setdefault("last", {})
+    since = st.get("scanned", 0) - 86400
+    pat_skill = re.compile(r'"name":"Skill","input":\{"skill":"([a-z0-9:-]+)"')
+    pat_read = re.compile(r'"name":"Read","input":\{"file_path":"[^"]*/skills(?:-off)?/([a-z0-9-]+)/')
+    for f in glob.glob(H + "/projects/**/*.jsonl", recursive=True):
+        if os.path.getmtime(f) < since:
+            continue
+        for line in open(f, encoding="utf-8", errors="replace"):
+            if '"tool_use"' not in line or '"type":"assistant"' not in line:
+                continue
+            hits = pat_skill.findall(line) + pat_read.findall(line)
+            m = re.search(r'"timestamp":"([0-9-]{10})', line)
+            if not hits or not m:
+                continue
+            for n in hits:
+                if m.group(1) > last.get(n, ""):
+                    last[n] = m.group(1)
+    st["scanned"] = time.time()
+    cutd = (dt.date.today() - dt.timedelta(days=DAYS)).isoformat()
+    used = {n: d for n, d in last.items() if d > cutd}
+
+    move = []
+    for n in names(ON):
+        seen.setdefault(n, today)           # первый раз увидели - льгота с сегодня
+        grace = seen[n] > cutd
+        if n not in used and not grace:
+            move.append(n)
+
+    print("использованы за %d дн.: %s" % (DAYS, ", ".join("%s %s" % kv for kv in sorted(used.items(), key=lambda x: x[1], reverse=True)) or "-"))
+    print("убрать (%d): %s" % (len(move), ", ".join(move) or "-"))
+    if "--apply" in sys.argv:
+        for n in move:
+            dst = os.path.join(OFF, n)
+            if os.path.lexists(dst):
+                print("уже есть в skills-off, пропуск", n)
+                continue
+            os.rename(os.path.join(ON, n), dst)
+        write_index()
+        print("%s перенесено %d, в списке %d, вне списка %d" % (today, len(move), len(names(ON)), len(names(OFF))))
+    save()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

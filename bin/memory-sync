@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# memory-sync - собрать «мозг» агента в один git-репозиторий и раздать копии.
+#
+# Что собирается в $BRAIN_DIR (по умолчанию ~/agent-brain):
+#   memory/   - память (MEM_DIR)
+#   skills/   - навыки ~/.claude/skills и выключенные ~/.claude/skills-off
+#   setup/    - ~/.claude/CLAUDE.md, settings.json, хуки, команды набора
+# Перед коммитом каждый файл проверяется на похожее на живые ключи. Файл с
+# находкой в репозиторий не попадает, его путь (без значения) пишется в
+# SECRETS-REMOVED.md - чинить в источнике: значение заменить путём к файлу секрета.
+#
+# Раздача: адреса git в BRAIN_REMOTES (через пробел) в ~/.config/agent-memory-kit/env,
+# например "ssh://backup-host/srv/agent-brain". Копия на приёмнике - только
+# для чтения: правки делаются в источнике, иначе следующий прогон их затрёт.
+#
+#   memory-sync              сбор, коммит, раздача
+#   memory-sync --no-push    только сбор и коммит
+# Запускать по таймеру раз в 10 минут (пример - examples/memory-sync.timer).
+set -uo pipefail
+
+CFG="$HOME/.config/agent-memory-kit/env"
+# shellcheck disable=SC1090
+[[ -f "$CFG" ]] && source "$CFG"
+: "${MEM_DIR:?не задан MEM_DIR (переменная или $CFG)}"
+BRAIN="${BRAIN_DIR:-$HOME/agent-brain}"
+REMOTES="${BRAIN_REMOTES:-}"
+LOG="${BRAIN_LOG:-$HOME/.cache/agent-memory-kit/memory-sync.log}"
+PUSH=1
+[[ "${1:-}" == "--no-push" ]] && PUSH=0
+
+mkdir -p "$(dirname "$LOG")" "$BRAIN"
+exec 9>"$BRAIN/.sync.lock"
+flock -w 120 9 || { echo "$(date -Is) занято другим прогоном" >>"$LOG"; exit 1; }
+log() { echo "$(date -Is) $*" >>"$LOG"; }
+
+RS=(rsync -a --mkpath --delete --exclude=.git --exclude='*.bak*' --exclude='__pycache__')
+[[ -d "$BRAIN/.git" ]] || git -C "$BRAIN" init -q -b main
+grep -qx '.sync.lock' "$BRAIN/.gitignore" 2>/dev/null || echo '.sync.lock' >>"$BRAIN/.gitignore"
+
+# --- 1. источники
+"${RS[@]}" "$MEM_DIR/" "$BRAIN/memory/"
+# Ссылки (навык-ссылка на общую библиотеку) на другой машине висят: кладём содержимое.
+[[ -d "$HOME/.claude/skills" ]]     && "${RS[@]}" --copy-links "$HOME/.claude/skills/"     "$BRAIN/skills/on/"
+[[ -d "$HOME/.claude/skills-off" ]] && "${RS[@]}" --copy-links "$HOME/.claude/skills-off/" "$BRAIN/skills/off/"
+mkdir -p "$BRAIN/setup"
+for f in CLAUDE.md settings.json; do
+  [[ -f "$HOME/.claude/$f" ]] && cp -f "$HOME/.claude/$f" "$BRAIN/setup/$f"
+done
+[[ -d "$HOME/.claude/hooks" ]] && "${RS[@]}" --exclude='*.log' "$HOME/.claude/hooks/" "$BRAIN/setup/hooks/"
+mkdir -p "$BRAIN/setup/bin"
+for c in memory-lint memory-find memory-stale memory-find-hook skills-rotate memory-sync; do
+  if p=$(command -v "$c"); then cp -f "$p" "$BRAIN/setup/bin/$c"; fi
+done
+
+# --- 2. секреты: файл с находкой в репозиторий не идёт
+RX='AIza[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN (RSA |OPENSSH |EC |DSA )?PRIVATE KEY'
+RX="$RX"'|sk-ant-[A-Za-z0-9_-]{20,}|sk-or-v1-[a-f0-9]{20,}|sk-[A-Za-z0-9_-]{32,}'
+RX="$RX"'|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}'
+RX="$RX"'|xox[bpas]-[A-Za-z0-9-]{20,}|[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}'
+RX="$RX"'|y0_[A-Za-z0-9_-]{20,}|AQVN[A-Za-z0-9_-]{10,}|OAuth [A-Za-z0-9_-]{20,}|Bearer [A-Za-z0-9_.-]{25,}'
+[[ -n "${SECRET_RX_EXTRA:-}" ]] && RX="$RX|$SECRET_RX_EXTRA"
+FOUND=$(grep -rlaE "$RX" "$BRAIN" --exclude-dir=.git --exclude=SECRETS-REMOVED.md 2>/dev/null | sort || true)
+{
+  echo "# Не попало в репозиторий: похоже на живые ключи"
+  echo
+  echo "Здесь только пути, без значений. Чинить в источнике: значение заменить путём к файлу секрета."
+  echo
+  if [[ -z "$FOUND" ]]; then echo "Находок нет."; else
+    while read -r f; do echo "- ${f#"$BRAIN"/}"; rm -f "$f"; done <<<"$FOUND"; fi
+} >"$BRAIN/SECRETS-REMOVED.md"
+[[ -n "$FOUND" ]] && log "секреты: вырезано $(wc -l <<<"$FOUND") файл(ов)"
+
+# --- 3. коммит
+git -C "$BRAIN" add -A
+if ! git -C "$BRAIN" diff --cached --quiet; then
+  n=$(git -C "$BRAIN" diff --cached --name-only | wc -l)
+  git -C "$BRAIN" -c user.name="${BRAIN_AUTHOR:-memory-sync}" -c user.email=memory-sync@localhost \
+      commit -qm "${BRAIN_MSG:-Авто: $n файл(ов)}"
+  log "коммит $(git -C "$BRAIN" rev-parse --short HEAD): $n файл(ов)"
+fi
+
+[[ $PUSH -eq 1 && -n "$REMOTES" ]] || exit 0
+
+# --- 4. раздача. На приёмнике удобно receive.denyCurrentBranch=updateInstead:
+# push сразу обновляет файлы рабочей копии.
+for url in $REMOTES; do
+  if timeout 120 git -C "$BRAIN" push -q --force "$url" main 2>>"$LOG"; then log "раздано: $url"
+  else log "ОШИБКА раздачи: $url"; fi
+done
+exit 0

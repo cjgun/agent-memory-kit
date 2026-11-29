@@ -1,0 +1,9 @@
+[Unit]
+Description=agent-memory-kit: skills-rotate раз в сутки
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

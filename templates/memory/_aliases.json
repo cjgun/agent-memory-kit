@@ -1,0 +1,7 @@
+{
+  "бд": ["postgres", "mysql", "база"],
+  "postgres": ["бд", "postgresql"],
+  "сайт": ["site", "nginx"],
+  "бэкап": ["backup", "копия"],
+  "backup": ["бэкап"]
+}

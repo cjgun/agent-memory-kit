@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""memory-find - поиск по памяти агента без модели, за доли секунды.
+
+    memory-find слово [слово ...]     топ заметок: файл, описание, строки с попаданием
+    memory-find --selftest            проверка, что поиск умеет НЕ найти
+
+Попадание в имени файла и description весит больше, чем в тексте. Слово ищется
+без учёта регистра по началу слова. Синонимы (латиница и кириллица, сокращения) -
+в $MEM_DIR/_aliases.json: {"бд": ["postgres", "mysql"], "postgres": ["бд"]}.
+Заметки со status: archive или stale опускаются ниже.
+"""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+
+def mem_dir():
+    if os.environ.get("MEM_DIR"):
+        return os.environ["MEM_DIR"]
+    cfg = os.path.expanduser("~/.config/agent-memory-kit/env")
+    if os.path.exists(cfg):
+        for line in open(cfg, encoding="utf-8"):
+            if line.startswith("MEM_DIR="):
+                return os.path.expanduser(line.split("=", 1)[1].strip().strip('"'))
+    sys.exit("memory-find: не задан MEM_DIR (переменная или ~/.config/agent-memory-kit/env)")
+
+
+MEM = Path(mem_dir())
+TOP, LINES = 8, 2
+
+
+def aliases():
+    try:
+        return {k.lower(): v for k, v in json.loads((MEM / "_aliases.json").read_text()).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+def parse(p):
+    t = p.read_text(errors="replace")
+    m = re.search(r'^description:\s*"?(.*?)"?\s*$', t, re.M)
+    s = re.search(r"^\s*status:\s*(\w+)", t, re.M)
+    return t, m.group(1) if m else "", s.group(1) if s else ""
+
+
+def expand(words):
+    al, out = aliases(), []
+    for w in words:
+        for x in [w] + al.get(w.lower(), []):
+            if x.lower() not in [o.lower() for o in out]:
+                out.append(x)
+    return out
+
+
+def patterns(words):
+    return [re.compile(r"(?<!\w)" + re.escape(w), re.I) for w in expand(words)]
+
+
+def open_items(pats):
+    res = []
+    for p in sorted(MEM.glob("open-*.md")):
+        for i, l in enumerate(p.read_text(errors="replace").splitlines(), 1):
+            h = sum(bool(x.search(l)) for x in pats)
+            if l.startswith("- ") and h:
+                res.append((h, "%s:%d: %s" % (p.name, i, l[:220])))
+    res.sort(reverse=True)
+    return [r[1] for r in res[:3]]
+
+
+def search(words):
+    pats, res = patterns(words), []
+    for p in MEM.glob("*.md"):
+        if p.name == "MEMORY.md" or p.name.startswith(("area-", "open-")):
+            continue
+        t, desc, status = parse(p)
+        score = hit_words = 0
+        for pat in pats:
+            h = 3 * len(pat.findall(p.stem + " " + desc)) + min(len(pat.findall(t)), 10)
+            hit_words += bool(h)
+            score += h
+        if not score:
+            continue
+        score *= hit_words          # все слова сразу важнее одного слова много раз
+        if status in ("archive", "stale"):
+            score //= 3
+        lines = ["%d: %s" % (i, l.strip()[:200]) for i, l in enumerate(t.splitlines(), 1)
+                 if any(x.search(l) for x in pats) and not l.startswith("description:")]
+        res.append((score, p.name, desc[:220], status, lines[:LINES]))
+    res.sort(reverse=True)
+    return res[:TOP]
+
+
+def selftest():
+    notes = sorted(MEM.glob("*.md"))
+    probe = next((p.stem for p in notes if not p.name.startswith(("MEMORY", "area-", "open-"))), None)
+    ok = (probe is None or bool(search([probe]))) and not search(["zzqqxx-takogo-net"])
+    print("selftest", "OK" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        print(__doc__)
+        return 2
+    if a == ["--selftest"]:
+        return selftest()
+    r = search(a)
+    if not r:
+        print("ничего не найдено:", " ".join(a))
+        return 1
+    ot = open_items(patterns(a))
+    if ot:
+        print("ОТКРЫТОЕ:")
+        for l in ot:
+            print("   ", l)
+    for score, name, desc, status, lines in r:
+        print("%s [%d%s] - %s" % (name, score, " " + status if status else "", desc))
+        for l in lines:
+            print("   ", l)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

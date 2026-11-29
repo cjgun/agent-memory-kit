@@ -1,0 +1,6 @@
+[Unit]
+Description=agent-memory-kit: убрать навыки без работы 14 дней
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/skills-rotate --apply

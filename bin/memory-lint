@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""memory-lint - проверка порядка в памяти агента.
+
+Что проверяет (замечание = код выхода 1):
+- MEMORY.md не больше MEM_LIMIT_KB (по умолчанию 15 КБ) и 150 строк: Claude Code
+  грузит его в каждую сессию и обрезает длинное;
+- в разделе «## Открытое» MEMORY.md не больше 10 строк (строка на область,
+  само открытое - в open-<область>.md);
+- каждая заметка есть в индексе: строка `- [Заголовок](имя.md) - ...` в MEMORY.md
+  или в area-*.md; строка индекса без файла - тоже замечание;
+- ссылки [[имя]] ведут на существующие заметки;
+- open-*.md не больше 12 КБ;
+- metadata.status: нет поля = действует, stale = устарело, archive = история;
+- две одинаковые заметки.
+Предупреждения (код выхода не меняют): длинные строки индекса и открытого,
+area-*.md больше 8 КБ, общий абзац у двух заметок, навыки ~/.claude/skills:
+описание больше 350 знаков, SKILL.md больше 8 КБ.
+
+    memory-lint            проверка
+    memory-lint --pairs    похожие пары заметок для сверки глазами (ничего не правит)
+"""
+import os
+import re
+import sys
+
+
+def mem_dir():
+    if os.environ.get("MEM_DIR"):
+        return os.environ["MEM_DIR"]
+    cfg = os.path.expanduser("~/.config/agent-memory-kit/env")
+    if os.path.exists(cfg):
+        for line in open(cfg, encoding="utf-8"):
+            if line.startswith("MEM_DIR="):
+                return os.path.expanduser(line.split("=", 1)[1].strip().strip('"'))
+    sys.exit("memory-lint: не задан MEM_DIR (переменная или ~/.config/agent-memory-kit/env)")
+
+
+MEM = mem_dir()
+LIMIT_KB = int(os.environ.get("MEM_LIMIT_KB", 15))
+LIMIT_LINES, LIMIT_OPEN_ROWS, LIMIT_OPEN_KB = 150, 10, 12
+LIMIT_IDX_LINE, LIMIT_OPEN_LINE, LIMIT_AREA_KB = 150, 200, 8
+LIMIT_SKILL_DESC, LIMIT_SKILL_KB = 350, 8
+INDEX_LINE = re.compile(r"^- \[(.+?)\]\(([^)]+)\.md\)", re.M)
+STATUSES = {"stale": "устарело", "archive": "архив"}
+PARA_MIN = 200
+WORD = re.compile(r"[a-zа-яё0-9_./-]{3,}", re.I)
+WIKI = re.compile(r"\[\[([a-z0-9][a-z0-9-]*)\]\]")
+
+
+def short(items, n=12):
+    items = sorted(items)
+    return ", ".join(items[:n]) + (" и ещё %d" % (len(items) - n) if len(items) > n else "")
+
+
+def read(name):
+    return open(os.path.join(MEM, name + ".md"), encoding="utf-8").read()
+
+
+def split_note(text):
+    m = re.match(r"---\n(.*?)\n---\n?(.*)", text, re.S)
+    return (m.group(1), m.group(2)) if m else ("", text)
+
+
+def is_service(n):
+    return n == "MEMORY" or n.startswith(("area-", "open-"))
+
+
+def load_notes():
+    """{имя: (статус, описание, тело)} для заметок (без MEMORY, индексов и открытого)."""
+    out = {}
+    for f in os.listdir(MEM):
+        n = f[:-3]
+        if not f.endswith(".md") or is_service(n):
+            continue
+        head, body = split_note(read(n))
+        s = re.search(r"^\s*status:\s*[\"']?([\w-]+)", head, re.M)
+        d = re.search(r"^description:\s*(.*)$", head, re.M)
+        out[n] = (s.group(1) if s else "", d.group(1).strip('"') if d else "", body)
+    return out
+
+
+def check_notes(problems, warns):
+    notes = load_notes()
+    bad = sorted("%s: %s" % (n, s) for n, (s, _, _) in notes.items() if s and s not in STATUSES)
+    if bad:
+        problems.append("неизвестный status (можно: %s): %s" % (", ".join(STATUSES), "; ".join(bad)))
+    same, para = {}, {}
+    for n, (s, _, body) in notes.items():
+        if body.strip():
+            same.setdefault(body.strip(), []).append(n)
+        if s == "archive":
+            continue
+        for p in re.split(r"\n\s*\n", body):
+            p = p.strip()
+            if len(p) >= PARA_MIN and not p.startswith("- ["):
+                para.setdefault(p, set()).add(n)
+    dup = [" = ".join(sorted(v)) for v in same.values() if len(v) > 1]
+    if dup:
+        problems.append("одинаковые заметки: %s - оставить одну, в других ссылку" % "; ".join(sorted(dup)))
+    rep = sorted({" + ".join(sorted(v)) for v in para.values() if len(v) > 1})
+    if rep:
+        warns.append("общий абзац от %d знаков: %s - оставить в одной заметке" % (PARA_MIN, "; ".join(rep[:8])))
+    return {s: sum(1 for v in notes.values() if v[0] == s) for s in STATUSES}
+
+
+def pairs():
+    notes = {n: v for n, v in load_notes().items() if v[0] != "archive"}
+    sh, ds = {}, {}
+    for n, (_, d, body) in notes.items():
+        w = WORD.findall(body.lower())
+        sh[n] = {tuple(w[i:i + 3]) for i in range(len(w) - 2)}
+        ds[n] = set(WORD.findall(d.lower()))
+    names, rows = sorted(notes), []
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if not sh[a] or not sh[b]:
+                continue
+            j = len(sh[a] & sh[b]) / min(len(sh[a]), len(sh[b]))
+            dj = len(ds[a] & ds[b]) / max(1, min(len(ds[a]), len(ds[b])))
+            if j >= 0.15 or dj >= 0.5:
+                rows.append((j, dj, a, b))
+    rows.sort(reverse=True)
+    print("Похожие пары (текст - доля общих троек слов, описание - доля общих слов). Решать глазами:")
+    print("дубль (свести в одну), противоречие (старую пометить status: stale) или разные темы.")
+    for j, dj, a, b in rows:
+        print("  текст %.2f  описание %.2f  %s / %s" % (j, dj, a, b))
+    print("пар: %d" % len(rows))
+    return 0
+
+
+def check_skills(warns):
+    sk = os.path.expanduser(os.environ.get("SKILLS_DIR", "~/.claude/skills"))
+    for s in sorted(os.listdir(sk)) if os.path.isdir(sk) else []:
+        f = os.path.join(sk, s, "SKILL.md")
+        if not os.path.isfile(f):
+            continue
+        t = open(f, encoding="utf-8").read()
+        md = re.search(r"^description:\s*(.*?)\n(?=[a-z-]+:|---)", t, re.S | re.M)
+        dl = len(re.sub(r"\s+", " ", md.group(1)).strip(' >"')) if md else 0
+        if dl > LIMIT_SKILL_DESC:
+            warns.append("навык %s: описание %d знаков > %d" % (s, dl, LIMIT_SKILL_DESC))
+        if len(t.encode()) / 1024 > LIMIT_SKILL_KB:
+            warns.append("навык %s: SKILL.md больше %d КБ - справочное в reference.md рядом" % (s, LIMIT_SKILL_KB))
+
+
+def main():
+    if not os.path.exists(os.path.join(MEM, "MEMORY.md")):
+        print("нет %s/MEMORY.md" % MEM)
+        return 1
+    idx = read("MEMORY")
+    kb = len(idx.encode()) / 1024
+    lines = idx.count("\n")
+    m = re.search(r"^## Открытое.*?(?=^## |\Z)", idx, re.M | re.S)
+    open_rows = len(re.findall(r"^- ", m.group(0), re.M)) if m else 0
+    notes = {f[:-3] for f in os.listdir(MEM) if f.endswith(".md")} - {"MEMORY"}
+    problems, warns, indexed, broken = [], [], set(), []
+    if kb > LIMIT_KB:
+        problems.append("MEMORY.md %.1f КБ > %d" % (kb, LIMIT_KB))
+    if lines > LIMIT_LINES:
+        problems.append("MEMORY.md %d строк > %d" % (lines, LIMIT_LINES))
+    if open_rows > LIMIT_OPEN_ROWS:
+        problems.append("в «Открытое» %d строк > %d: новое - в open-<область>.md" % (open_rows, LIMIT_OPEN_ROWS))
+
+    for n in sorted(notes | {"MEMORY"}):
+        text = read(n)
+        broken += ["%s -> %s" % (n, l) for l in WIKI.findall(text) if l not in notes]
+        if n == "MEMORY" or n.startswith("area-"):
+            indexed |= {mm.group(2) for mm in INDEX_LINE.finditer(text)}
+        size = len(text.encode()) / 1024
+        if n.startswith("area-"):
+            if size > LIMIT_AREA_KB:
+                warns.append("%s.md %.1f КБ > %d - разнести на подындексы" % (n, size, LIMIT_AREA_KB))
+            long = [l for l in text.split("\n") if INDEX_LINE.match(l) and len(l) > LIMIT_IDX_LINE]
+            if long:
+                warns.append("%s.md: строк индекса длиннее %d знаков - %d" % (n, LIMIT_IDX_LINE, len(long)))
+        if n.startswith("open-"):
+            long = [l for l in text.split("\n") if l.startswith("- ") and len(l) > LIMIT_OPEN_LINE]
+            if long:
+                warns.append("%s.md: строк длиннее %d знаков - %d (подробности - в заметку)" % (n, LIMIT_OPEN_LINE, len(long)))
+            if size > LIMIT_OPEN_KB:
+                problems.append("%s.md %.1f КБ > %d - закрытое убрать в заметки" % (n, size, LIMIT_OPEN_KB))
+    if broken:
+        problems.append("битых ссылок %d: %s" % (len(broken), "; ".join(sorted(broken)[:8])))
+    orphans = notes - indexed
+    if orphans:
+        problems.append("нет в индексе (%d) - нужна строка «- [Заголовок](имя.md) - ...» в area-*.md: %s"
+                        % (len(orphans), short(orphans)))
+    lost = indexed - notes
+    if lost:
+        problems.append("строка индекса без файла (%d): %s" % (len(lost), short(lost)))
+
+    cnt = check_notes(problems, warns)
+    check_skills(warns)
+    print("MEMORY.md: %.1f КБ, %d строк, открытое %d строк; заметок %d (%s)"
+          % (kb, lines, open_rows, len(notes), ", ".join("%s %d" % (STATUSES[s], cnt[s]) for s in STATUSES)))
+    if warns:
+        print("ПРЕДУПРЕЖДЕНИЯ:\n- " + "\n- ".join(warns))
+    if problems:
+        print("ЗАМЕЧАНИЯ:\n- " + "\n- ".join(problems))
+        return 1
+    print("замечаний нет")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(pairs() if "--pairs" in sys.argv[1:] else main())

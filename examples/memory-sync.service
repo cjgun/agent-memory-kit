@@ -1,0 +1,6 @@
+[Unit]
+Description=agent-memory-kit: сбор памяти агента в git
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/memory-sync

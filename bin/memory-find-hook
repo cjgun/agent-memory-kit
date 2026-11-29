@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""memory-find-hook - хук UserPromptSubmit: на первом сообщении сессии подсказать заметки.
+
+Берёт из сообщения слова от 4 букв, зовёт memory-find и печатает топ коротко
+(вывод хука UserPromptSubmit попадает в контекст модели). Срабатывает один раз
+на сессию. Любая ошибка - тихий выход 0: хук не должен мешать работе.
+
+    echo '{"prompt":"почему падает бэкап","session_id":"t"}' | memory-find-hook --test
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+MARK = Path(tempfile.gettempdir()) / ("memory-find-hook-%d" % os.getuid())
+STOP = {"этот", "эта", "это", "который", "когда", "чтобы", "почему", "сделай", "сделать",
+        "проверь", "посмотри", "найди", "нужно", "надо", "можно", "тебе", "меня", "есть",
+        "было", "будет", "сейчас", "потом", "прочти", "память", "ответ", "вопрос", "https",
+        "http", "what", "with", "that", "this", "please", "from", "have"}
+
+
+def main():
+    test = "--test" in sys.argv
+    try:
+        d = json.load(sys.stdin)
+    except Exception:
+        return 0
+    sid = re.sub(r"\W", "", str(d.get("session_id", "")))[:64] or "x"
+    MARK.mkdir(exist_ok=True)
+    m = MARK / sid
+    if m.exists() and not test:
+        return 0
+    m.touch()
+    words = []
+    for w in re.findall(r"[\wА-Яа-яЁё.-]{4,}", d.get("prompt", "")[:2000]):
+        w = w.strip(".-").lower()
+        if len(w) >= 4 and w not in STOP and w not in words:
+            words.append(w)
+    finder = shutil.which("memory-find") or str(Path(__file__).with_name("memory-find"))
+    if not words or not os.path.exists(finder):
+        return 0
+    try:
+        out = subprocess.run([finder] + words[:8], capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return 0
+    keep = [l for l in out.splitlines() if not l.startswith("    ") or "open-" in l]
+    if keep and not out.startswith("ничего"):
+        print("memory-find по первому сообщению (подсказка, не факт):")
+        print("\n".join(l[:200] for l in keep[:9]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
