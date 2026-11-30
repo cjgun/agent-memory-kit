@@ -30,7 +30,7 @@ DRY=0
 RMGLOBAL=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --project) PROJECT="$(cd "$2" && pwd)"; shift 2 ;;
+    --project) PROJECT="$(cd "$2" && pwd -P)"; shift 2 ;;   # реальный путь: так считает Claude Code
     --no-settings) SETTINGS=0; shift ;;
     --timers) TIMERS=1; shift ;;
     --force) FORCE=1; shift ;;
@@ -41,7 +41,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-for c in python3 git rsync flock; do
+for c in python3 git rsync; do
   command -v "$c" >/dev/null || { echo "нужен $c" >&2; exit 1; }
 done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || { echo "нужен python3 3.9+" >&2; exit 1; }
@@ -51,10 +51,18 @@ CL="$HOME/.claude"
 if [[ -n "$PROJECT" ]]; then
   SCOPE="$PROJECT/.claude"; SETTINGS_FILE="$SCOPE/settings.local.json"
 else
-  PROJECT="$HOME"; SCOPE="$CL"; SETTINGS_FILE="$CL/settings.json"
+  PROJECT="$(cd "$HOME" && pwd -P)"; SCOPE="$CL"; SETTINGS_FILE="$CL/settings.json"
 fi
 # Claude Code хранит авто-память проекта в ~/.claude/projects/<путь, где не буквы и цифры - дефисы>/memory
-SLUG="$(printf '%s' "$PROJECT" | sed 's/[^A-Za-z0-9]/-/g')"
+# (та же функция slug, что в командах; sed не годится - зависит от локали и не знает обрезки)
+SLUG="$(python3 - "$PROJECT" "$HERE/bin/memory-find" <<'PY'
+import re, sys
+src = open(sys.argv[2], encoding="utf-8").read()
+exec(re.search(r"def slug\(path\):.*?\n(?=\n)", src, re.S).group(0))
+print(slug(sys.argv[1]))
+PY
+)"
+[[ -n "$SLUG" ]] || { echo "не вычислен слаг проекта" >&2; exit 1; }
 MEM="$CL/projects/$SLUG/memory"
 CFG_DIR="$HOME/.config/agent-memory-kit"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -63,6 +71,8 @@ CHANGED=()
 say() { printf '  %s\n' "$*"; }
 run() { if [[ $DRY -eq 1 ]]; then say "[проба] $*"; else "$@"; fi; }
 mark() { CHANGED+=("$1"); }
+# add_line СТРОКА ФАЙЛ: дописать строкой, даже если в конце файла нет перевода строки
+add_line() { [[ -s "$2" && -n "$(tail -c1 "$2")" ]] && echo >>"$2"; printf '%s\n' "$1" >>"$2"; }
 
 # put SRC DST MODE: поставить файл, не затирая чужое
 put() {
@@ -110,19 +120,24 @@ EOF
   mark "$CFG_DIR/env"
 fi
 # первая версия (24d2cbd) держала единый MEM_DIR в env: его память - в список, строку - в комментарий
-OLDMEM="$(sed -n 's/^MEM_DIR="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$CFG_DIR/env" 2>/dev/null | tail -1)"
+# значение - как его видела первая версия (source): "$HOME/..." раскрывается
+OLDMEM=""
+if grep -q '^MEM_DIR=' "$CFG_DIR/env" 2>/dev/null; then
+  OLDMEM="$(set +u; MEM_DIR=""; source "$CFG_DIR/env" >/dev/null 2>&1; printf '%s' "$MEM_DIR")"
+  [[ -n "$OLDMEM" && -f "$OLDMEM/MEMORY.md" ]] || say "ВНИМАНИЕ: MEM_DIR первой версии ($OLDMEM) - нет MEMORY.md, в список не добавлен"
+fi
 if [[ -n "$OLDMEM" ]]; then
   if [[ $DRY -eq 0 ]]; then
     cp -p "$CFG_DIR/env" "$CFG_DIR/env.bak-$STAMP"
-    sed -i 's/^MEM_DIR=/# первая версия, больше не читается: MEM_DIR=/' "$CFG_DIR/env"
+    sed 's/^MEM_DIR=/# первая версия, больше не читается: MEM_DIR=/' "$CFG_DIR/env.bak-$STAMP" >"$CFG_DIR/env"   # не sed -i: на macOS он другой
     if [[ -f "$OLDMEM/MEMORY.md" ]] && ! grep -qxF -- "$OLDMEM" "$CFG_DIR/projects" 2>/dev/null; then
-      echo "$OLDMEM" >>"$CFG_DIR/projects"
+      add_line "$OLDMEM" "$CFG_DIR/projects"
     fi
   fi
   mark "$CFG_DIR/env (MEM_DIR первой версии -> список проектов)"
 fi
 if ! grep -qxF -- "$MEM" "$CFG_DIR/projects" 2>/dev/null; then
-  [[ $DRY -eq 0 ]] && { mkdir -p "$CFG_DIR"; echo "$MEM" >>"$CFG_DIR/projects"; }
+  [[ $DRY -eq 0 ]] && { mkdir -p "$CFG_DIR"; add_line "$MEM" "$CFG_DIR/projects"; }
   mark "$CFG_DIR/projects (+ строка проекта)"
 fi
 
@@ -170,13 +185,23 @@ path, action, guard, finder, gguard, dry, stamp = sys.argv[1:8]
 s = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {}
 hooks = s.setdefault("hooks", {})
 changed = []
+
+
+def norm(cmd):
+    """Команда хука без различий в записи: ~ и кавычки (запись из examples и наша - одна)."""
+    try:
+        return [os.path.expanduser(w) for w in shlex.split(cmd)]
+    except ValueError:
+        return [cmd]
+
+
 if action == "drop":
-    ours = {"python3 " + gguard, "python3 " + shlex.quote(gguard), finder, shlex.quote(finder)}
+    ours = [norm("python3 " + shlex.quote(gguard)), norm(shlex.quote(finder)), ["python3", gguard]]
     for event in ("PreToolUse", "UserPromptSubmit"):
         lst = hooks.get(event, [])
         n = sum(len(e.get("hooks", [])) for e in lst)
         for e in lst:
-            e["hooks"] = [h for h in e.get("hooks", []) if h.get("command") not in ours]
+            e["hooks"] = [h for h in e.get("hooks", []) if norm(h.get("command", "")) not in ours]
         lst[:] = [e for e in lst if e.get("hooks")]
         if sum(len(e.get("hooks", [])) for e in lst) != n:
             changed.append("-" + event)
@@ -195,7 +220,7 @@ else:
             for e in lst:
                 e["hooks"] = [h for h in e.get("hooks", []) if h.get("command") != old]
             lst[:] = [e for e in lst if e.get("hooks")]
-        mine = [h for e in lst for h in e.get("hooks", []) if h.get("command") == cmd]
+        mine = [h for e in lst for h in e.get("hooks", []) if norm(h.get("command", "")) == norm(cmd)]
         if not mine:
             h = {"type": "command", "command": cmd, "timeout": 10}
             entry = {"hooks": [h]}

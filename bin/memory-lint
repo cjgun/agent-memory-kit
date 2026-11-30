@@ -24,6 +24,28 @@ import re
 import sys
 
 
+def slug(path):
+    """Имя каталога проекта в ~/.claude/projects - как у Claude Code (проверено на 2.1.332):
+    каждая единица UTF-16, кроме латинских букв и цифр, - дефис; длиннее 200 - обрезка
+    и хеш пути (как String.hashCode в JS), в base36."""
+    u = path.encode("utf-16-le")
+    codes = [int.from_bytes(u[i:i + 2], "little") for i in range(0, len(u), 2)]
+    s = "".join(chr(c) if c < 128 and chr(c).isalnum() else "-" for c in codes)
+    if len(s) <= 200:
+        return s
+    h = 0
+    for c in codes:
+        h = (h * 31 + c) & 0xFFFFFFFF
+    h = abs(h - (1 << 32) if h >= 1 << 31 else h)
+    d, b36 = "0123456789abcdefghijklmnopqrstuvwxyz", ""
+    while True:
+        h, r = divmod(h, 36)
+        b36 = d[r] + b36
+        if not h:
+            break
+    return s[:200] + "-" + b36
+
+
 def mem_dir(start=None, quiet=False):
     """Каталог памяти текущего проекта.
 
@@ -50,8 +72,8 @@ def mem_dir(start=None, quiet=False):
     for d in cands:
         if not d:
             continue
-        d = os.path.abspath(d)
-        m = os.path.join(base, re.sub(r"[^A-Za-z0-9]", "-", d), "memory")
+        d = os.path.realpath(d)        # Claude Code берёт реальный путь (ссылка - по цели)
+        m = os.path.join(base, slug(d), "memory")
         if not os.path.isfile(os.path.join(m, "MEMORY.md")):
             continue
         try:

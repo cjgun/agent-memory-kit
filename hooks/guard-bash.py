@@ -87,8 +87,9 @@ def main():
     except Exception as e:
         return block("правила %s не читаются (%s: %s), почините файл"
                      % (RULES_FILE, e.__class__.__name__, str(e)[:120]), cmd)
-    # Чтение одной командой (grep по исходникам) - не действие.
-    if re.match(r"\s*(grep|rg|cat|less|head|tail|wc|sed\s+-n)\b", cmd) and not re.search(r"[|;&<>`$\n]", cmd):
+    # Чтение одной командой (grep по исходникам) - не действие. sed и rg сюда не входят:
+    # у sed есть команды e (выполнить) и w (записать), rg --pre запускает программу.
+    if re.match(r"\s*(grep|cat|head|tail|wc)\s", cmd) and not re.search(r"[|;&<>`$\n\\]", cmd):
         return 0
     for rule in rules:
         if not matches(rule, cmd):

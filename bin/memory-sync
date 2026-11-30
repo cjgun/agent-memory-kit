@@ -27,6 +27,10 @@
 #   memory-sync --no-push    только сбор и коммит
 # Запускать по таймеру раз в 10 минут (пример - examples/memory-sync.timer).
 set -uo pipefail
+# Под systemd и cron PATH короткий: без этого команды набора не находятся и молча не
+# попадают в setup/bin.
+export PATH="$HOME/.local/bin:$PATH"
+now() { date '+%Y-%m-%dT%H:%M:%S%z'; }    # date -Is есть не везде (macOS)
 
 CFG_DIR="$HOME/.config/agent-memory-kit"
 CFG="$CFG_DIR/env"
@@ -40,13 +44,23 @@ PUSH=1
 [[ "${1:-}" == "--no-push" ]] && PUSH=0
 
 mkdir -p "$(dirname "$LOG")" "$BRAIN"
-exec 9>"$BRAIN/.sync.lock"
-flock -w 120 9 || { echo "$(date -Is) занято другим прогоном" >>"$LOG"; exit 1; }
-log() { echo "$(date -Is) $*" >>"$LOG"; }
+log() { echo "$(now) $*" >>"$LOG"; }
+if command -v flock >/dev/null; then
+  exec 9>"$BRAIN/.sync.lock"
+  flock -w 120 9 || { log "занято другим прогоном"; exit 1; }
+else                                         # macOS: flock из коробки нет - замок каталогом
+  L="$BRAIN/.sync.lock.d"
+  if ! mkdir "$L" 2>/dev/null; then
+    if [[ -n "$(find "$L" -maxdepth 0 -mmin +30 2>/dev/null)" ]]; then rmdir "$L"; mkdir "$L" || exit 1
+    else log "занято другим прогоном"; exit 1; fi
+  fi
+  trap 'rmdir "$L" 2>/dev/null' EXIT
+fi
 
-RS=(rsync -a --mkpath --delete --exclude=.git --exclude='*.bak*' --exclude='__pycache__')
+# --mkpath не берём: его нет в rsync старше 3.2.3 (и в rsync macOS) - каталоги создаём сами
+RS=(rsync -a --delete --exclude=.git --exclude='*.bak*' --exclude='__pycache__')
 [[ -d "$BRAIN/.git" ]] || git -C "$BRAIN" init -q -b main
-grep -qx '.sync.lock' "$BRAIN/.gitignore" 2>/dev/null || echo '.sync.lock' >>"$BRAIN/.gitignore"
+for x in .sync.lock .sync.lock.d; do grep -qxF "$x" "$BRAIN/.gitignore" 2>/dev/null || echo "$x" >>"$BRAIN/.gitignore"; done
 MANAGED=(memory skills setup SECRETS-REMOVED.md .gitignore)
 
 # --- 1. источники
@@ -54,13 +68,14 @@ mkdir -p "$BRAIN/memory"
 fail() { log "ОШИБКА: $*"; echo "memory-sync: $*" >&2; exit 1; }
 if [[ -f "$PROJECTS" ]]; then
   keep=()
-  while IFS= read -r mem; do
+  while IFS= read -r mem || [[ -n "$mem" ]]; do       # и последняя строка без перевода строки
     [[ -z "$mem" || "$mem" == \#* ]] && continue
     [[ -f "$mem/MEMORY.md" ]] || { log "нет памяти, пропуск: $mem"; continue; }
     name="$(basename "$(dirname "$mem")")"          # слаг проекта Claude Code
     if printf '%s\n' "${keep[@]+"${keep[@]}"}" | grep -qxF -- "$name"; then
       log "повтор каталога памяти в списке, пропуск: $mem"; continue
     fi
+    mkdir -p "$BRAIN/memory/$name"
     "${RS[@]}" "$mem/" "$BRAIN/memory/$name/" || fail "не скопирована память $mem"
     keep+=("$name")
   done <"$PROJECTS"
@@ -78,26 +93,27 @@ LINKS=(); [[ "${SYNC_COPY_LINKS:-0}" == 1 ]] && LINKS=(--copy-links)
 # mirror ИСТОЧНИК КОПИЯ [ключи rsync]: нет источника - нет и копии (иначе в git висело бы старое)
 mirror() {
   local src="$1" dst="$2"; shift 2
-  if [[ -d "$src" ]]; then "${RS[@]}" "$@" "$src/" "$dst/" || fail "не скопировано: $src"
+  if [[ -d "$src" ]]; then mkdir -p "$dst"; "${RS[@]}" "$@" "$src/" "$dst/" || fail "не скопировано: $src"
   else rm -rf -- "$dst"; fi
 }
 mirror "$HOME/.claude/skills"     "$BRAIN/skills/on"  ${LINKS[@]+"${LINKS[@]}"}
 mirror "$HOME/.claude/skills-off" "$BRAIN/skills/off" ${LINKS[@]+"${LINKS[@]}"}
 mkdir -p "$BRAIN/setup"
-[[ -f "$HOME/.claude/CLAUDE.md" ]] && cp -f "$HOME/.claude/CLAUDE.md" "$BRAIN/setup/CLAUDE.md"
+if [[ -f "$HOME/.claude/CLAUDE.md" ]]; then cp -f "$HOME/.claude/CLAUDE.md" "$BRAIN/setup/CLAUDE.md" || fail "не скопирован CLAUDE.md"
+else rm -f "$BRAIN/setup/CLAUDE.md"; fi
 if [[ -f "$HOME/.claude/settings.json" ]]; then
   if [[ "${SYNC_FULL_SETTINGS:-0}" == 1 ]]; then
     cp -f "$HOME/.claude/settings.json" "$BRAIN/setup/settings.json"
   else
     rm -f "$BRAIN/setup/settings.json"
     python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); json.dump({"hooks": s.get("hooks", {})}, open(sys.argv[2], "w"), ensure_ascii=False, indent=2)' \
-      "$HOME/.claude/settings.json" "$BRAIN/setup/settings.hooks.json" 2>>"$LOG" || log "settings.json не разобран"
+      "$HOME/.claude/settings.json" "$BRAIN/setup/settings.hooks.json" 2>>"$LOG" || fail "settings.json не разобран, коммит не делаю"
   fi
 fi
 mirror "$HOME/.claude/hooks" "$BRAIN/setup/hooks" --exclude='*.log'
-mkdir -p "$BRAIN/setup/bin"
+rm -rf "$BRAIN/setup/bin"; mkdir -p "$BRAIN/setup/bin"      # убранная команда уходит и из копии
 for c in memory-lint memory-find memory-stale memory-find-hook skills-rotate memory-sync; do
-  if p=$(command -v "$c"); then cp -f "$p" "$BRAIN/setup/bin/$c"; fi
+  if p=$(command -v "$c"); then cp -f "$p" "$BRAIN/setup/bin/$c" || fail "не скопирована команда $c"; fi
 done
 
 # --- 2. секреты: файл с находкой в репозиторий не идёт
@@ -124,7 +140,7 @@ def looks_secret(v):
         return False                                  # путь к файлу секрета
     return bool(re.search(r"\d", v)) or len(v) >= 16
 
-unread = []
+unread, found = [], []
 for top in ("memory", "skills", "setup"):          # только то, что набор сам собрал
     for d, dirs, files in os.walk(os.path.join(root, top)):
         for n in files:
@@ -137,30 +153,32 @@ for top in ("memory", "skills", "setup"):          # только то, что �
                 unread.append(p)
                 continue
             if known.search(t) or (extra and extra.search(t)) or any(looks_secret(m.group(2)) for m in assign.finditer(t)):
-                print(p)
+                found.append(p)
 if unread:                                         # не проверен - не коммитить
     sys.exit("не читаются: " + ", ".join(unread[:5]))
+# Вырезать и записать отчёт здесь же: имя файла может содержать перевод строки или
+# пробел в конце, построчная передача путей в shell такое теряет.
+import subprocess
+rows = []
+for p in sorted(found):
+    rel = os.path.relpath(p, root)
+    hist = subprocess.run(["git", "-C", root, "log", "--oneline", "-1", "--", rel],
+                          capture_output=True, text=True).stdout.strip()
+    os.remove(p)                                   # не вышло - исключение, код 1, коммита нет
+    shown = repr(rel) if rel != rel.strip() or "\n" in rel else rel   # видимое имя
+    rows.append("- %s%s" % (shown, " - был в истории" if hist else ""))
+with open(os.path.join(root, "SECRETS-REMOVED.md"), "w", encoding="utf-8") as f:
+    f.write("# Не попало в репозиторий: похоже на живые ключи или пароли\n\n"
+            "Здесь только пути, без значений. Чинить в источнике: значение заменить путём к файлу секрета.\n"
+            "«был в истории» - файл уже попадал в прошлые коммиты: там он остался, историю чистить\n"
+            "отдельно (git filter-repo) и сменить сам ключ.\n\n"
+            + ("\n".join(rows) if rows else "Находок нет.") + "\n")
+print(len(rows))
 PY
 )
 rc=$?
 [[ $rc -eq 0 ]] || fail "проверка секретов упала (код $rc), коммит не делаю"
-FOUND=$(sort <<<"$FOUND" | sed '/^$/d')
-{
-  echo "# Не попало в репозиторий: похоже на живые ключи или пароли"
-  echo
-  echo "Здесь только пути, без значений. Чинить в источнике: значение заменить путём к файлу секрета."
-  echo "«был в истории» - файл уже попадал в прошлые коммиты: там он остался, историю чистить"
-  echo "отдельно (git filter-repo) и сменить сам ключ."
-  echo
-  if [[ -z "$FOUND" ]]; then echo "Находок нет."; else
-    while read -r f; do
-      rel="${f#"$BRAIN"/}"
-      hist=""; [[ -n "$(git -C "$BRAIN" log --oneline -1 -- "$rel" 2>/dev/null)" ]] && hist=" - был в истории"
-      echo "- $rel$hist"; rm -f "$f"
-    done <<<"$FOUND"
-  fi
-} >"$BRAIN/SECRETS-REMOVED.md"
-[[ -n "$FOUND" ]] && log "секреты: вырезано $(wc -l <<<"$FOUND") файл(ов)"
+[[ "${FOUND:-0}" != 0 ]] && log "секреты: вырезано $FOUND файл(ов)"
 
 # --- 3. коммит: только свои пути
 # Путь, которого нет ни на диске, ни в git (нет навыков), git add считает ошибкой - его не передаём.
@@ -186,8 +204,9 @@ fi
 # --- 4. раздача без --force. На приёмнике удобно receive.denyCurrentBranch=updateInstead:
 # push сразу обновляет файлы рабочей копии.
 rc=0
+TO=(); command -v timeout >/dev/null && TO=(timeout 120)
 for url in $REMOTES; do
-  if timeout 120 git -C "$BRAIN" push -q "$url" main 2>>"$LOG"; then log "раздано: $url"
+  if ${TO[@]+"${TO[@]}"} git -C "$BRAIN" push -q "$url" main 2>>"$LOG"; then log "раздано: $url"
   else log "ОШИБКА раздачи: $url (другая история на приёмнике? не затираю - разберитесь руками)"; rc=1; fi
 done
 exit $rc

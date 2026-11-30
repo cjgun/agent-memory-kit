@@ -71,7 +71,8 @@ def skills_in(line):
     d = str(o.get("timestamp", ""))[:10]
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
         return None, []
-    content = (o.get("message") or {}).get("content")
+    msg = o.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
     out = []
     for c in content if isinstance(content, list) else []:
         if not isinstance(c, dict) or c.get("type") != "tool_use":
@@ -101,14 +102,26 @@ def main():
         print(__doc__)
         return 0
     os.makedirs(OFF, exist_ok=True)
-    st = json.load(open(STATE)) if os.path.exists(STATE) else {"seen": {}}
-    seen = st.setdefault("seen", {})
+    try:
+        st = json.load(open(STATE)) if os.path.exists(STATE) else {"seen": {}}
+        if not isinstance(st, dict) or not isinstance(st.setdefault("seen", {}), dict):
+            raise ValueError("не объект")
+    except (OSError, ValueError) as e:
+        sys.exit("skills-rotate: состояние %s не читается (%s) - почините или уберите файл, "
+                 "льгота новых навыков начнётся заново" % (STATE, e))
+    seen = st["seen"]
 
     def save():
         json.dump(st, open(STATE, "w"), ensure_ascii=False, indent=1)
 
     if "--back" in sys.argv:
-        n = sys.argv[sys.argv.index("--back") + 1]
+        i = sys.argv.index("--back") + 1
+        n = sys.argv[i] if i < len(sys.argv) else ""
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", n) or n not in names(OFF):
+            sys.exit("skills-rotate: в skills-off нет навыка «%s»; список - %s/INDEX.md" % (n, OFF))
+        if os.path.lexists(os.path.join(ON, n)):
+            sys.exit("skills-rotate: %s уже есть в списке сессии" % n)
+        os.makedirs(ON, exist_ok=True)
         os.rename(os.path.join(OFF, n), os.path.join(ON, n))
         seen[n] = today
         save()
@@ -143,14 +156,16 @@ def main():
     print("использованы за %d дн.: %s" % (DAYS, ", ".join("%s %s" % kv for kv in sorted(used.items(), key=lambda x: x[1], reverse=True)) or "-"))
     print("убрать (%d): %s" % (len(move), ", ".join(move) or "-"))
     if "--apply" in sys.argv:
+        moved = 0
         for n in move:
             dst = os.path.join(OFF, n)
             if os.path.lexists(dst):
                 print("уже есть в skills-off, пропуск", n)
                 continue
             os.rename(os.path.join(ON, n), dst)
+            moved += 1
         write_index()
-        print("%s перенесено %d, в списке %d, вне списка %d" % (today, len(move), len(names(ON)), len(names(OFF))))
+        print("%s перенесено %d, в списке %d, вне списка %d" % (today, moved, len(names(ON)), len(names(OFF))))
     save()
     return 0
 

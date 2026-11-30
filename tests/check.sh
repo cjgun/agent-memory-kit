@@ -207,6 +207,7 @@ chk "путь навыка в echo не засчитан, навык уходи�
 
 echo "== 9. обновление с первой версии 24d2cbd"
 H=$W/h10; mkdir -p $H/proj $W/v1; E=$(env_for $H)
+git -C $KIT cat-file -e "24d2cbd^{commit}" 2>/dev/null || bad "нет истории git (24d2cbd) - раздел 9 не проверяет, запускайте из клона"
 git -C $KIT archive 24d2cbd | tar -x -C $W/v1
 (cd $W/v1 && $E ./install.sh >/dev/null 2>&1)
 MH=$H/.claude/projects/$(echo $H | sed 's/[^A-Za-z0-9]/-/g')/memory
@@ -216,11 +217,143 @@ chk "первая версия положила заметку в копию (п
 (cd $KIT && $E ./install.sh --project $H/proj --force > $W/inst10.txt 2>&1)
 chk "--project: предупреждение о глобальных хуках первой версии" 'grep -q "remove-global-hooks" $W/inst10.txt'
 (cd $KIT && $E ./install.sh --project $H/proj --remove-global-hooks >/dev/null 2>&1)
-chk "--remove-global-hooks убрал хуки набора из ~/.claude/settings.json" '! grep -qE "guard-bash|memory-find-hook" $H/.claude/settings.json'
+chk "--remove-global-hooks убрал хуки набора из ~/.claude/settings.json" '[[ -f $H/.claude/settings.json ]] && ! grep -qE "guard-bash|memory-find-hook" $H/.claude/settings.json'
 chk "MEM_DIR первой версии - в списке проектов, строка env закомментирована" 'grep -qxF "$MH" $H/.config/agent-memory-kit/projects && ! grep -q "^MEM_DIR=" $H/.config/agent-memory-kit/env'
 mv $MH/gone-note.md $W/gone-note.md.moved
 $E memory-sync --no-push
 chk "снятая заметка ушла из текущего коммита (и плоская копия первой версии)" '[[ -z "$(git -C $H/agent-brain ls-tree -r --name-only HEAD | grep gone-note)" ]]'
 chk "память обоих проектов в копии по слагам" '[[ "$(git -C $H/agent-brain ls-files "memory/*/MEMORY.md" | wc -l)" -eq 2 ]]'
+
+echo "== 10. восстановление из копии по README"
+H=$W/h11; mkdir -p $H; E=$(env_for $H)
+(cd $KIT && $E ./install.sh >/dev/null 2>&1)
+MO=$H/.claude/projects/$(echo $H | sed 's/[^A-Za-z0-9]/-/g')/memory
+printf -- '---\nname: keep\ndescription: k\n---\nважное, пробел в имени файла\n' > "$MO/keep note.md"
+mkdir -p $H/.claude/skills/own-skill; printf -- '---\nname: own-skill\ndescription: x\n---\nтело\n' > $H/.claude/skills/own-skill/SKILL.md
+$E memory-sync --no-push
+N=$W/h12; mkdir -p $N; EN=$(env_for $N)
+git clone -q $H/agent-brain $N/agent-brain
+(cd $KIT && $EN ./install.sh >/dev/null 2>&1)
+SO=$(echo $H | sed 's/[^A-Za-z0-9]/-/g'); SN=$(echo $N | sed 's/[^A-Za-z0-9]/-/g'); B=$N/agent-brain
+rsync -a $B/memory/$SO/ $N/.claude/projects/$SN/memory/
+rsync -a $B/skills/on/ $N/.claude/skills/; [[ -d $B/skills/off ]] && rsync -a $B/skills/off/ $N/.claude/skills-off/
+cp $B/setup/CLAUDE.md $N/.claude/CLAUDE.md; rsync -a $B/setup/hooks/ $N/.claude/hooks/
+echo "$N" > $N/.claude/projects/$SN/memory/.project-path
+chk "память восстановлена байт в байт (кроме .project-path)" 'diff -r -x .project-path $MO $N/.claude/projects/$SN/memory >/dev/null'
+chk "навыки восстановлены" 'diff -r $H/.claude/skills $N/.claude/skills >/dev/null'
+chk "правила guard-bash восстановлены" 'cmp -s $H/.claude/hooks/guard-rules.json $N/.claude/hooks/guard-rules.json'
+o=$(cd $N && $EN memory-find важное 2>&1)
+chk "поиск работает по восстановленной памяти" '[[ "$o" == *"keep note"* ]]'
+
+echo "== 11. обходы guard-bash, таймер, без flock и timeout, кривые данные"
+G=$H/.claude/hooks/guard-bash.py
+for c in "rm -r -f /" "rm --recursive --force /" "rm -Rf \$HOME/" "sed -n '1e rm -rf /' x" "git push origin +main" "git push --force-with-lease origin main"; do
+  inp "$c" | python3 $G 2>/dev/null; chk "блок: $c" '[[ $? -eq 2 ]]'
+done
+for c in "rm -rf ./build" "git push origin main" "sed -n 1,5p f" "cat README.md"; do
+  inp "$c" | python3 $G 2>/dev/null; chk "проходит: $c" '[[ $? -eq 0 ]]'
+done
+# под таймером PATH короткий: команды набора всё равно попадают в копию
+env -i HOME=$H PATH=/usr/bin:/bin LANG=C.UTF-8 $H/.local/bin/memory-sync --no-push
+chk "короткий PATH (systemd): команды набора в setup/bin" '[[ -n "$(git -C $H/agent-brain ls-files setup/bin/memory-lint)" ]]'
+NB=$W/nobin; mkdir -p $NB
+for c in bash git rsync python3 sed grep date find mkdir rmdir dirname basename cat wc sort tr head cp rm ls; do ln -sf "$(command -v $c)" $NB/$c; done
+echo "x" >> "$MO/keep note.md"
+env -i HOME=$H PATH=$NB LANG=C.UTF-8 $H/.local/bin/memory-sync --no-push; rc=$?
+chk "без flock и timeout memory-sync работает" '[[ $rc -eq 0 && ! -e $H/agent-brain/.sync.lock.d ]] && git -C $H/agent-brain show HEAD --stat | grep -q "keep note"'
+mkdir $H/agent-brain/.sync.lock.d
+env -i HOME=$H PATH=$NB LANG=C.UTF-8 $H/.local/bin/memory-sync --no-push; rc=$?
+chk "без flock: занятый замок - отказ" '[[ $rc -ne 0 ]]'
+rmdir $H/agent-brain/.sync.lock.d
+printf -- '\xef\xbb\xbf---\r\nname: crlf\r\ndescription: crlf note\r\n---\r\nbeaver\r\n' > $MO/crlf-note.md
+printf 'нет frontmatter, beaver\n' > $MO/nofm.md
+head -c 3000000 /dev/urandom > $H/.claude/skills/own-skill/blob.bin
+o=$(cd $H && $E memory-find beaver 2>&1); rc=$?
+chk "memory-find на CRLF/BOM и без frontmatter не падает" '[[ $rc -eq 0 && "$o" != *Traceback* ]]'
+o=$(cd $H && $E memory-lint 2>&1)
+chk "memory-lint на кривых заметках не падает" '[[ "$o" != *Traceback* ]]'
+echo "{broken" > $H/.claude/skills-off/skills-rotate.json 2>/dev/null || { mkdir -p $H/.claude/skills-off; echo "{broken" > $H/.claude/skills-off/skills-rotate.json; }
+o=$($E skills-rotate 2>&1); rc=$?
+chk "skills-rotate: битое состояние - понятная ошибка, не Traceback" '[[ "$o" != *Traceback* ]]'
+echo '{"seen":{}}' > $H/.claude/skills-off/skills-rotate.json
+o=$($E skills-rotate --back no-such 2>&1); rc1=$?; o2=$($E skills-rotate --back ../../etc 2>&1); rc2=$?
+chk "skills-rotate --back: нет навыка и ../ - отказ без Traceback" '[[ $rc1 -ne 0 && $rc2 -ne 0 && "$o$o2" != *Traceback* ]]'
+
+echo "== 12. независимый разбор: имена файлов, список проектов, settings, слаги, кривые данные"
+H=$W/h13; mkdir -p $H/p1 $H/p2 $H/p3; E=$(env_for $H); B=$H/agent-brain
+(cd $KIT && $E ./install.sh >/dev/null 2>&1 && $E ./install.sh --project $H/p1 >/dev/null 2>&1 && $E ./install.sh --project $H/p2 >/dev/null 2>&1)
+M=$H/.claude/projects/$(echo $H | sed 's/[^A-Za-z0-9]/-/g')/memory
+printf 'AKIAABCDEFGHIJKLMNOT\n' > "$M/tr.txt "
+printf -- '---\nname: x\ndescription: x\n---\nkey AKIAABCDEFGHIJKLMNOR\n' > "$M/new"$'\n'"line.md"
+$E memory-sync --no-push; rc=$?
+chk "ключ в файле с пробелом в конце и с переводом строки в имени не в git" '[[ $rc -eq 0 && -z "$(git -C $B grep -lE "AKIAABCDEFGHIJKLMNO[TR]" HEAD 2>/dev/null)" ]]'
+P=$H/.config/agent-memory-kit/projects; printf '%s' "$(cat $P)" > $P
+$E memory-sync --no-push; rc=$?
+chk "projects без перевода строки в конце: последний проект на месте" '[[ $rc -eq 0 && "$(git -C $B ls-files "memory/*/MEMORY.md" | wc -l)" -eq 3 ]]'
+(cd $KIT && $E ./install.sh --project $H/p3 >/dev/null 2>&1); $E memory-sync --no-push
+chk "дописанный после этого проект - отдельной строкой" '[[ "$(wc -l < $P)" -eq 4 && "$(git -C $B ls-files "memory/*/MEMORY.md" | wc -l)" -eq 4 ]]'
+cp $H/.claude/settings.json $W/settings.keep; echo '{"hooks": {' > $H/.claude/settings.json
+$E memory-sync --no-push 2>/dev/null; rc=$?
+chk "кривой settings.json - код 1" '[[ $rc -ne 0 ]]'; cp $W/settings.keep $H/.claude/settings.json
+mv $H/.claude/CLAUDE.md $W/CLAUDE.md.keep; $E memory-sync --no-push
+chk "убранный CLAUDE.md уходит из копии" '[[ -z "$(git -C $B ls-files setup/CLAUDE.md)" ]]'; mv $W/CLAUDE.md.keep $H/.claude/CLAUDE.md
+mv $H/.local/bin/memory-stale $W/ms.keep; $E memory-sync --no-push
+chk "убранная команда уходит из setup/bin" '[[ -z "$(git -C $B ls-files setup/bin/memory-stale)" ]]'; mv $W/ms.keep $H/.local/bin/memory-stale
+
+H=$W/h14; mkdir -p $H/.config/agent-memory-kit $H/oldmem $H/p; E=$(env_for $H)
+printf -- '# old\n' > $H/oldmem/MEMORY.md
+printf 'BRAIN_DIR="$HOME/agent-brain"\nMEM_DIR="$HOME/oldmem"\n' > $H/.config/agent-memory-kit/env
+(cd $KIT && $E ./install.sh >/dev/null 2>&1)
+chk "MEM_DIR=\"\$HOME/...\" первой версии раскрыт и попал в список" 'grep -qxF "$H/oldmem" $H/.config/agent-memory-kit/projects'
+cp $KIT/examples/settings-hooks.json $H/.claude/settings.json
+(cd $KIT && $E ./install.sh >/dev/null 2>&1)
+n=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(sum(len(e["hooks"]) for v in s["hooks"].values() for e in v))' $H/.claude/settings.json)
+chk "запись хуков из examples (с ~) не дублируется" '[[ "$n" -eq 2 ]]'
+(cd $KIT && $E ./install.sh --project $H/p --remove-global-hooks >/dev/null 2>&1)
+chk "--remove-global-hooks снимает и запись с ~" '[[ -f $H/.claude/settings.json ]] && ! grep -qE "guard-bash|memory-find-hook" $H/.claude/settings.json'
+
+H=$W/h15; mkdir -p "$H/проект" $H/real $H/x; ln -s $H/real $H/link; EC="env -i HOME=$H PATH=$H/.local/bin:/usr/bin:/bin"
+(cd $KIT && $EC ./install.sh --project "$H/проект" >/dev/null 2>&1)
+o=$(cd "$H/проект" && $EC memory-find example 2>&1)
+chk "кириллица в пути без UTF-8 локали: установщик и команды - один слаг" '[[ "$o" != *"нет памяти"* ]]'
+(cd $KIT && $EC ./install.sh --project $H/link >/dev/null 2>&1)
+chk "проект через ссылку: память по реальному пути (как у Claude Code)" '[[ -f $H/.claude/projects/$(echo $H/real | sed "s/[^A-Za-z0-9]/-/g")/memory/MEMORY.md ]]'
+o=$(cd $H/link && $EC memory-find example 2>&1)
+chk "команды из каталога-ссылки находят эту память" '[[ "$o" != *"нет памяти"* ]]'
+LONG=$H/$(printf 'd%.0s' $(seq 1 120))/$(printf 'e%.0s' $(seq 1 120)); mkdir -p $LONG
+(cd $KIT && $EC ./install.sh --project $LONG >/dev/null 2>&1)
+want=$(node -e 'const p=process.argv[1];let t=0;for(let i=0;i<p.length;i++)t=(t<<5)-t+p.charCodeAt(i)|0;const s=p.replace(/[^a-zA-Z0-9]/g,"-");console.log(s.length<=200?s:s.slice(0,200)+"-"+Math.abs(t).toString(36))' "$LONG" 2>/dev/null)
+[[ -z "$want" ]] && want=$(python3 -c '
+import sys; p=sys.argv[1]; s="".join(c if c.isascii() and c.isalnum() else "-" for c in p); t=0
+for c in p: t=(t*31+ord(c))&0xFFFFFFFF
+t=abs(t-(1<<32) if t>=1<<31 else t); d="0123456789abcdefghijklmnopqrstuvwxyz"; b=""
+while True:
+    t,r=divmod(t,36); b=d[r]+b
+    if not t: break
+print(s if len(s)<=200 else s[:200]+"-"+b)' "$LONG")
+chk "длинный путь: слаг с обрезкой и хешем, как у Claude Code" '[[ -f $H/.claude/projects/$want/memory/MEMORY.md ]]'
+
+M=$H/.claude/projects/$(echo "$H/x" | sed 's/[^A-Za-z0-9]/-/g')/memory; (cd $KIT && $EC ./install.sh --project $H/x >/dev/null 2>&1)
+printf -- '---\nname: w\ndescription: w\n---\n' > $M/area-web.md; printf -- '---\nname: ws\ndescription: ws\n---\n' > $M/area-webshop.md
+printf -- '---\nname: bad\ndescription: b\nmetadata:\n  verified: 2026-11-31\n---\n' > $M/bad-date.md; echo '- [bad](bad-date.md) - b' >> $M/area-web.md
+o=$(cd $H/x && $EC memory-stale web 2>&1)
+chk "memory-stale web не берёт area-webshop" '[[ "$o" != *webshop* ]]'
+chk "memory-stale: опечатка в дате не роняет отчёт" '[[ "$o" != *Traceback* ]]'
+echo '{"база": "postgres"}' > $M/_aliases.json; o1=$(cd $H/x && $EC memory-find база 2>&1)
+echo '["x"]' > $M/_aliases.json; o2=$(cd $H/x && $EC memory-find база 2>&1)
+chk "_aliases.json неверного вида не роняет поиск" '[[ "$o1$o2" != *Traceback* ]]'
+mkdir -p $H/.claude/projects/z; echo '{"type":"assistant","timestamp":"2026-11-30T10:00:00Z","message":"tool_use"}' > $H/.claude/projects/z/s.jsonl
+o=$($EC skills-rotate 2>&1); chk "skills-rotate: message строкой не роняет прогон" '[[ "$o" != *Traceback* ]]'
+mkdir -p $H/.claude/skills/dup $H/.claude/skills-off/dup
+for d in $H/.claude/skills/dup $H/.claude/skills-off/dup; do printf -- '---\nname: dup\ndescription: x\n---\n' > $d/SKILL.md; done
+o=$(SKILLS_DAYS=0 $EC skills-rotate --apply 2>&1 | tail -1)
+chk "skills-rotate: пропущенный навык не считается перенесённым" '[[ "$o" == *"перенесено 0"* ]]'
+G=$H/x/.claude/hooks/guard-bash.py
+inp "rg --pre ./x.sh pattern ." | python3 $G 2>/dev/null; r1=$?
+python3 - $H/x/.claude/hooks/guard-rules.json <<'PY'
+import json,sys; p=sys.argv[1]; s=json.load(open(p)); s["rules"].append({"why":"тест rg","all":["zzforbid"]}); json.dump(s,open(p,"w"))
+PY
+inp "rg --pre zzforbid x ." | python3 $G 2>/dev/null
+chk "rg (--pre запускает программу) не идёт мимо правил" '[[ $? -eq 2 ]]'
 
 echo; echo "ИТОГ: прошло $pass, не прошло $fail"
