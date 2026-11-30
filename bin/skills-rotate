@@ -4,7 +4,8 @@
 Каждый навык в ~/.claude/skills - это строка описания в каждом запросе к модели.
 Навыки, которые давно не вызывались, переезжают в ~/.claude/skills-off и не
 тратят контекст; там же INDEX.md - список, чтобы найти и вернуть.
-Использование = вызов Skill или чтение файла навыка, по журналам сессий
+Использование = вызов Skill или чтение файла навыка (Read, Grep, Glob или cat/sed в Bash),
+по журналам сессий
 ~/.claude/projects/**/*.jsonl. Новый или возвращённый навык получает N дней льготы.
 
     skills-rotate              вхолостую: показать, что уберётся
@@ -37,7 +38,7 @@ def desc(d, n):
     return (re.sub(r"\s+", " ", m.group(1)).strip(' >"') if m else "")[:150]
 
 
-READ_RX = re.compile(r"/skills(?:-off)?/([a-z0-9-]+)/")
+READ_RX = re.compile(r"/skills(?:-off)?/([a-z0-9-]+)/")   # путь внутри каталога навыка
 
 
 def skills_in(line):
@@ -62,8 +63,12 @@ def skills_in(line):
         inp = c.get("input") if isinstance(c.get("input"), dict) else {}
         if c.get("name") == "Skill" and isinstance(inp.get("skill"), str):
             out.append(inp["skill"])
-        elif c.get("name") == "Read" and isinstance(inp.get("file_path"), str):
-            out += READ_RX.findall(inp["file_path"])[:1]
+        elif c.get("name") in ("Read", "Grep", "Glob"):
+            for k in ("file_path", "path"):
+                if isinstance(inp.get(k), str):
+                    out += READ_RX.findall(inp[k])[:1]
+        elif c.get("name") == "Bash" and isinstance(inp.get("command"), str):
+            out += READ_RX.findall(inp["command"])      # cat, sed -n, grep по SKILL.md
     return d, out
 
 
@@ -97,6 +102,7 @@ def main():
 
     last = st.setdefault("last", {})
     since = st.get("scanned", 0) - 86400
+    known = set(names(ON)) | set(names(OFF))   # в тексте команд бывают пробные и чужие пути
     for f in glob.glob(H + "/projects/**/*.jsonl", recursive=True):
         if os.path.getmtime(f) < since:
             continue
@@ -105,7 +111,7 @@ def main():
                 continue
             d, hits = skills_in(line)
             for n in hits:
-                if d > last.get(n, ""):
+                if n in known and d > last.get(n, ""):
                     last[n] = d
     st["scanned"] = time.time()
     cutd = (dt.date.today() - dt.timedelta(days=DAYS)).isoformat()

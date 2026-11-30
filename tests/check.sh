@@ -94,5 +94,9 @@ mkdir -p $H/.claude/skills/spaced; printf -- '---\nname: spaced\ndescription: x\
 mkdir -p $H/.claude/projects/x; D=$(date +%F)
 echo "{\"type\": \"assistant\", \"timestamp\": \"${D}T10:00:00Z\", \"message\": {\"content\": [{\"type\": \"tool_use\", \"name\": \"Skill\", \"input\": {\"skill\": \"spaced\"}}]}}" > $H/.claude/projects/x/s.jsonl
 o=$($E skills-rotate); chk "spaced засчитан" '[[ "$o" == *"spaced $D"* ]]'
+mkdir -p $H/.claude/skills/viabash; printf -- '---\nname: viabash\ndescription: x\n---\n' > $H/.claude/skills/viabash/SKILL.md
+echo "{\"type\":\"assistant\",\"timestamp\":\"${D}T11:00:00Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"sed -n 1,80p ~/.claude/skills/viabash/SKILL.md; cat /x/skills/ghost/SKILL.md\"}}]}}" >> $H/.claude/projects/x/s.jsonl
+o=$($E skills-rotate); chk "чтение навыка через Bash засчитано" '[[ "$o" == *"viabash $D"* ]]'
+chk "несуществующий навык из текста команды не считается" '[[ "$o" != *ghost* ]]'
 
 echo; echo "ИТОГ: прошло $pass, не прошло $fail"
