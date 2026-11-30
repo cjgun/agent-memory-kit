@@ -3,4 +3,4 @@ Description=agent-memory-kit: убрать навыки без работы 14 �
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/skills-rotate --apply
+ExecStart="%h/.local/bin/skills-rotate" --apply

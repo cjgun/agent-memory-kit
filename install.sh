@@ -134,19 +134,27 @@ fi
 # 6. settings: хуки, без дублей
 if [[ $SETTINGS -eq 1 ]]; then
   add=$(python3 - "$SETTINGS_FILE" "$SCOPE/hooks/guard-bash.py" "$BIN/memory-find-hook" "$DRY" "$STAMP" <<'PY'
-import json, os, shutil, sys
+import json, os, shlex, shutil, sys
 path, guard, finder, dry, stamp = sys.argv[1:6]
 s = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {}
 hooks = s.setdefault("hooks", {})
+# Команду хука Claude Code запускает через оболочку: путь с пробелом - в кавычках
+# (иначе guard-bash падает с кодом 2 и блокирует все команды Bash).
 want = {
-    "PreToolUse": {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 " + guard, "timeout": 10}]},
-    "UserPromptSubmit": {"hooks": [{"type": "command", "command": finder, "timeout": 10}]},
+    "PreToolUse": ("Bash", "python3 " + shlex.quote(guard), "python3 " + guard),
+    "UserPromptSubmit": (None, shlex.quote(finder), finder),
 }
 added = []
-for event, entry in want.items():
+for event, (matcher, cmd, old) in want.items():
     lst = hooks.setdefault(event, [])
-    cmd = entry["hooks"][0]["command"]
+    if old != cmd:   # запись прошлой версии без кавычек не работала - убрать
+        for e in lst:
+            e["hooks"] = [h for h in e.get("hooks", []) if h.get("command") != old]
+        lst[:] = [e for e in lst if e.get("hooks")]
     if not any(h.get("command") == cmd for e in lst for h in e.get("hooks", [])):
+        entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 10}]}
+        if matcher:
+            entry = {"matcher": matcher, **entry}
         lst.append(entry); added.append(event)
 if added and dry != "1":
     os.makedirs(os.path.dirname(path), exist_ok=True)

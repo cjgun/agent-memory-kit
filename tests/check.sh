@@ -2,6 +2,7 @@
 # Проверка agent-memory-kit в чистых HOME: изоляция проектов, установщик, memory-sync,
 # guard-bash, skills-rotate. Запуск: tests/check.sh "$PWD" "$(mktemp -d)"
 KIT="$(cd "$1" && pwd)"; mkdir -p "$2"; W="$(cd "$2" && pwd)"
+[[ "$W" == *" "* ]] && { echo "рабочий каталог - без пробелов (пробелы в пути проверяет раздел 7)" >&2; exit 2; }
 pass=0; fail=0
 ok()  { echo "  OK   $*"; pass=$((pass+1)); }
 bad() { echo "  FAIL $*"; fail=$((fail+1)); }
@@ -98,5 +99,34 @@ mkdir -p $H/.claude/skills/viabash; printf -- '---\nname: viabash\ndescription: 
 echo "{\"type\":\"assistant\",\"timestamp\":\"${D}T11:00:00Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"sed -n 1,80p ~/.claude/skills/viabash/SKILL.md; cat /x/skills/ghost/SKILL.md\"}}]}}" >> $H/.claude/projects/x/s.jsonl
 o=$($E skills-rotate); chk "чтение навыка через Bash засчитано" '[[ "$o" == *"viabash $D"* ]]'
 chk "несуществующий навык из текста команды не считается" '[[ "$o" != *ghost* ]]'
+
+echo "== 7. домашний каталог с пробелом, обновление со старой версии"
+HS="$W/h7/Имя Фамилия"; mkdir -p "$HS"
+ES=(env -i "HOME=$HS" "PATH=$HS/.local/bin:/usr/bin:/bin" LANG=C.UTF-8)
+# запись хука, как её оставляла первая версия (без кавычек)
+mkdir -p "$HS/.claude"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"python3 %s/.claude/hooks/guard-bash.py"}]}]}}' "$HS" > "$HS/.claude/settings.json"
+(cd "$KIT" && "${ES[@]}" ./install.sh >/dev/null 2>&1)
+res=$(python3 - "$HS" <<'PY'
+import json, os, subprocess, sys
+H = sys.argv[1]
+s = json.load(open(H + "/.claude/settings.json"))
+pre = [h["command"] for e in s["hooks"]["PreToolUse"] for h in e["hooks"]]
+out = ["pre=%d" % len(pre)]
+for ev, want in (("PreToolUse", 2), ("UserPromptSubmit", 0)):
+    for e in s["hooks"][ev]:
+        for h in e["hooks"]:
+            inp = json.dumps({"tool_name": "Bash", "tool_input": {"command": "rm -rf /"}, "prompt": "x", "session_id": "h7%d" % os.getpid()})
+            r = subprocess.run(["sh", "-c", h["command"]], input=inp, capture_output=True, text=True,
+                               env={"HOME": H, "PATH": H + "/.local/bin:/usr/bin:/bin"})
+            out.append("%s=%s" % (ev, "ok" if r.returncode == want and "guard-bash:" in r.stderr + ("guard-bash:" if want == 0 else "") else "bad%d" % r.returncode))
+print(" ".join(out))
+PY
+)
+chk "старая запись без кавычек заменена, дублей нет" '[[ "$res" == pre=1* ]]'
+chk "guard-bash запускается из пути с пробелом и блокирует" '[[ "$res" == *"PreToolUse=ok"* ]]'
+chk "хук подсказок запускается из пути с пробелом" '[[ "$res" == *"UserPromptSubmit=ok"* ]]'
+"${ES[@]}" memory-sync --no-push
+chk "memory-sync в пути с пробелом собрал память" '[[ -n "$(git -C "$HS/agent-brain" ls-files "memory/*/MEMORY.md")" ]]'
 
 echo; echo "ИТОГ: прошло $pass, не прошло $fail"
