@@ -177,6 +177,7 @@ fi
 
 # 4. хук и правила
 put "$HERE/hooks/guard-bash.py" "$SCOPE/hooks/guard-bash.py" 755
+[[ -f "$SCOPE/hooks/precompact-hint.sh" ]] || put "$HERE/hooks/precompact-hint.sh" "$SCOPE/hooks/precompact-hint.sh" 755   # свой текст не затирать
 if [[ ! -f "$SCOPE/hooks/guard-rules.json" ]]; then
   run cp "$HERE/hooks/guard-rules.json" "$SCOPE/hooks/"
   mark "$SCOPE/hooks/guard-rules.json (примеры - замените своими)"
@@ -204,9 +205,9 @@ fi
 # hooks_edit ФАЙЛ ДЕЙСТВИЕ: add - поставить хуки набора; drop - убрать их (для ~/.claude/settings.json
 # после первой версии). Печатает, что изменено; файл меняется только при изменениях, копия рядом.
 hooks_edit() {
-  python3 - "$1" "$2" "$SCOPE/hooks/guard-bash.py" "$BIN/memory-find-hook" "$CL/hooks/guard-bash.py" "$DRY" "$STAMP" <<'PY'
+  python3 - "$1" "$2" "$SCOPE/hooks/guard-bash.py" "$BIN/memory-find-hook" "$CL/hooks/guard-bash.py" "$DRY" "$STAMP" "$SCOPE/hooks/precompact-hint.sh" "$CL/hooks/precompact-hint.sh" <<'PY'
 import json, os, shlex, shutil, sys
-path, action, guard, finder, gguard, dry, stamp = sys.argv[1:8]
+path, action, guard, finder, gguard, dry, stamp, pre, gpre = sys.argv[1:10]
 s = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {}
 hooks = s.setdefault("hooks", {})
 changed = []
@@ -221,8 +222,8 @@ def norm(cmd):
 
 
 if action == "drop":
-    ours = [norm("python3 " + shlex.quote(gguard)), norm(shlex.quote(finder)), ["python3", gguard]]
-    for event in ("PreToolUse", "UserPromptSubmit"):
+    ours = [norm("python3 " + shlex.quote(gguard)), norm(shlex.quote(finder)), ["python3", gguard], norm(shlex.quote(gpre))]
+    for event in ("PreToolUse", "UserPromptSubmit", "PreCompact"):
         lst = hooks.get(event, [])
         n = sum(len(e.get("hooks", [])) for e in lst)
         for e in lst:
@@ -238,6 +239,8 @@ else:
     want = {
         "PreToolUse": ("Bash", "python3 " + shlex.quote(guard), "python3 " + guard, "block"),
         "UserPromptSubmit": (None, shlex.quote(finder), finder, None),
+        # PreCompact: вывод хука - указания для сводки при сжатии разговора
+        "PreCompact": (None, shlex.quote(pre), pre, None),
     }
     for event, (matcher, cmd, old, onfail) in want.items():
         lst = hooks.setdefault(event, [])
@@ -277,7 +280,7 @@ if [[ "$SCOPE" != "$CL" && -f "$CL/settings.json" ]]; then
   if [[ $RMGLOBAL -eq 1 ]]; then
     dropped=$(hooks_edit "$CL/settings.json" drop)
     [[ -n "$dropped" ]] && mark "$CL/settings.json (убраны хуки набора: $dropped)"
-  elif grep -qE 'guard-bash\.py|memory-find-hook' "$CL/settings.json"; then
+  elif grep -qE 'guard-bash\.py|memory-find-hook|precompact-hint' "$CL/settings.json"; then
     say "ВНИМАНИЕ: в $CL/settings.json есть хуки набора - они действуют на все проекты"
     say "  (их ставила первая версия). Убрать: ./install.sh --project $PROJECT --remove-global-hooks"
   fi

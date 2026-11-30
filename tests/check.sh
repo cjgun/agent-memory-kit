@@ -316,7 +316,7 @@ chk "MEM_DIR=\"\$HOME/...\" первой версии раскрыт и попа
 cp $KIT/examples/settings-hooks.json $H/.claude/settings.json
 (cd $KIT && $E ./install.sh >/dev/null 2>&1)
 n=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(sum(len(e["hooks"]) for v in s["hooks"].values() for e in v))' $H/.claude/settings.json)
-chk "запись хуков из examples (с ~) не дублируется" '[[ "$n" -eq 2 ]]'
+chk "запись хуков из examples (с ~) не дублируется" '[[ "$n" -eq 3 ]]'
 (cd $KIT && $E ./install.sh --project $H/p --remove-global-hooks >/dev/null 2>&1)
 chk "--remove-global-hooks снимает и запись с ~" '[[ -f $H/.claude/settings.json ]] && ! grep -qE "guard-bash|memory-find-hook" $H/.claude/settings.json'
 
@@ -494,5 +494,23 @@ chk "memory-sync: skills/synced в копию не идёт, свой навык
 mkdir -p $B/skills/on/synced/old; echo x > $B/skills/on/synced/old/f; git -C $B add -A >/dev/null 2>&1; git -C $B -c user.name=t -c user.email=t@t commit -q -m old
 $E memory-sync --no-push; rc=$?
 chk "memory-sync: попавший раньше skills/synced из копии убирается" '[[ $rc -eq 0 && ! -e $B/skills/on/synced && -z "$(git -C $B ls-tree -r --name-only HEAD skills/on/synced)" ]]'
+
+echo "== 15. хук PreCompact: ставится, регистрируется, свой текст не затирается, идёт в копию"
+H=$W/h19; mkdir -p $H/p; E=$(env_for $H); B=$H/agent-brain
+(cd $KIT && $E ./install.sh >/dev/null 2>&1)
+P=$H/.claude/hooks/precompact-hint.sh
+o=$(echo '{"trigger":"auto"}' | $P)
+chk "precompact-hint.sh поставлен и печатает указания для сводки" '[[ -x $P && "$o" == *"В сводке"* ]]'
+n=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(sum(1 for e in s["hooks"].get("PreCompact",[]) for h in e["hooks"] if "precompact-hint.sh" in h["command"]))' $H/.claude/settings.json)
+chk "PreCompact зарегистрирован в settings один раз" '[[ "$n" -eq 1 ]]'
+echo 'echo "мой текст сводки"' > $P; r=$(cd $KIT && $E ./install.sh 2>&1)
+n=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(sum(len(e["hooks"]) for e in s["hooks"].get("PreCompact",[])))' $H/.claude/settings.json)
+chk "повторная установка: свой текст хука цел, записи не двоятся" '[[ "$r" == *"Изменений нет"* && "$n" -eq 1 ]] && grep -q "мой текст" $P'
+(cd $KIT && $E ./install.sh --project $H/p >/dev/null 2>&1)
+chk "--project: хук и запись PreCompact - в проекте" '[[ -x $H/p/.claude/hooks/precompact-hint.sh ]] && grep -q "precompact-hint" $H/p/.claude/settings.local.json'
+r=$(cd $KIT && $E ./install.sh --project $H/p --remove-global-hooks 2>&1)
+chk "--remove-global-hooks убирает и PreCompact из общего settings" '! grep -q "precompact-hint" $H/.claude/settings.json'
+$E memory-sync --no-push; rc=$?
+chk "хук PreCompact в копии: общий и проекта" '[[ $rc -eq 0 && -n "$(git -C $B ls-files setup/hooks/precompact-hint.sh)" && -n "$(git -C $B ls-files "setup/projects/*/hooks/precompact-hint.sh")" ]]'
 
 echo; echo "ИТОГ: прошло $pass, не прошло $fail"

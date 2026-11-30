@@ -5,6 +5,9 @@
     ],
     "UserPromptSubmit": [
       {"hooks": [{"type": "command", "command": "~/.local/bin/memory-find-hook", "timeout": 10}]}
+    ],
+    "PreCompact": [
+      {"hooks": [{"type": "command", "command": "~/.claude/hooks/precompact-hint.sh", "timeout": 10}]}
     ]
   }
 }
