@@ -37,6 +37,36 @@ def desc(d, n):
     return (re.sub(r"\s+", " ", m.group(1)).strip(' >"') if m else "")[:150]
 
 
+READ_RX = re.compile(r"/skills(?:-off)?/([a-z0-9-]+)/")
+
+
+def skills_in(line):
+    """(дата, навыки) из строки журнала сессии. Разбор JSON, а не поиск строки:
+    пробелы и порядок полей в записи на результат не влияют. Считаются только
+    ответы модели с датой (type assistant): в служебных строках журнала бывает
+    копия всего запроса без даты."""
+    try:
+        o = json.loads(line)
+    except ValueError:
+        return None, []
+    if not isinstance(o, dict) or o.get("type") != "assistant":
+        return None, []
+    d = str(o.get("timestamp", ""))[:10]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+        return None, []
+    content = (o.get("message") or {}).get("content")
+    out = []
+    for c in content if isinstance(content, list) else []:
+        if not isinstance(c, dict) or c.get("type") != "tool_use":
+            continue
+        inp = c.get("input") if isinstance(c.get("input"), dict) else {}
+        if c.get("name") == "Skill" and isinstance(inp.get("skill"), str):
+            out.append(inp["skill"])
+        elif c.get("name") == "Read" and isinstance(inp.get("file_path"), str):
+            out += READ_RX.findall(inp["file_path"])[:1]
+    return d, out
+
+
 def write_index():
     rows = ["- %s - %s" % (n, desc(OFF, n)) for n in names(OFF)]
     open(OFF + "/INDEX.md", "w", encoding="utf-8").write(
@@ -67,21 +97,16 @@ def main():
 
     last = st.setdefault("last", {})
     since = st.get("scanned", 0) - 86400
-    pat_skill = re.compile(r'"name":"Skill","input":\{"skill":"([a-z0-9:-]+)"')
-    pat_read = re.compile(r'"name":"Read","input":\{"file_path":"[^"]*/skills(?:-off)?/([a-z0-9-]+)/')
     for f in glob.glob(H + "/projects/**/*.jsonl", recursive=True):
         if os.path.getmtime(f) < since:
             continue
         for line in open(f, encoding="utf-8", errors="replace"):
-            if '"tool_use"' not in line or '"type":"assistant"' not in line:
+            if "tool_use" not in line:
                 continue
-            hits = pat_skill.findall(line) + pat_read.findall(line)
-            m = re.search(r'"timestamp":"([0-9-]{10})', line)
-            if not hits or not m:
-                continue
+            d, hits = skills_in(line)
             for n in hits:
-                if m.group(1) > last.get(n, ""):
-                    last[n] = m.group(1)
+                if d > last.get(n, ""):
+                    last[n] = d
     st["scanned"] = time.time()
     cutd = (dt.date.today() - dt.timedelta(days=DAYS)).isoformat()
     used = {n: d for n, d in last.items() if d > cutd}

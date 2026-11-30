@@ -24,15 +24,35 @@ import re
 import sys
 
 
-def mem_dir():
+def mem_dir(start=None, quiet=False):
+    """Каталог памяти текущего проекта.
+
+    MEM_DIR из окружения - если задан явно. Иначе память Claude Code
+    ~/.claude/projects/<слаг>/memory для первого из: start, CLAUDE_PROJECT_DIR,
+    текущий каталог, корень git текущего каталога - у которого есть MEMORY.md.
+    Общего каталога «на все проекты» нет: память одного проекта не попадает в другой.
+    """
     if os.environ.get("MEM_DIR"):
         return os.environ["MEM_DIR"]
-    cfg = os.path.expanduser("~/.config/agent-memory-kit/env")
-    if os.path.exists(cfg):
-        for line in open(cfg, encoding="utf-8"):
-            if line.startswith("MEM_DIR="):
-                return os.path.expanduser(line.split("=", 1)[1].strip().strip('"'))
-    sys.exit("memory-lint: не задан MEM_DIR (переменная или ~/.config/agent-memory-kit/env)")
+    base = os.path.expanduser("~/.claude/projects")
+    cands = [start, os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd()]
+    try:
+        import subprocess
+        top = subprocess.run(["git", "-C", start or os.getcwd(), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=3).stdout.strip()
+        cands.append(top)
+    except Exception:
+        pass
+    for d in cands:
+        if not d:
+            continue
+        m = os.path.join(base, re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(d)), "memory")
+        if os.path.isfile(os.path.join(m, "MEMORY.md")):
+            return m
+    if quiet:
+        return None
+    sys.exit("%s: нет памяти для %s - запустите из каталога проекта, задайте MEM_DIR "
+             "или поставьте память: install.sh --project <каталог>" % (os.path.basename(sys.argv[0]), os.getcwd()))
 
 
 MEM = mem_dir()

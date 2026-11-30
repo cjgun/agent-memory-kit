@@ -16,6 +16,37 @@ import sys
 import tempfile
 from pathlib import Path
 
+
+def mem_dir(start=None, quiet=False):
+    """Каталог памяти текущего проекта.
+
+    MEM_DIR из окружения - если задан явно. Иначе память Claude Code
+    ~/.claude/projects/<слаг>/memory для первого из: start, CLAUDE_PROJECT_DIR,
+    текущий каталог, корень git текущего каталога - у которого есть MEMORY.md.
+    Общего каталога «на все проекты» нет: память одного проекта не попадает в другой.
+    """
+    if os.environ.get("MEM_DIR"):
+        return os.environ["MEM_DIR"]
+    base = os.path.expanduser("~/.claude/projects")
+    cands = [start, os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd()]
+    try:
+        import subprocess
+        top = subprocess.run(["git", "-C", start or os.getcwd(), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=3).stdout.strip()
+        cands.append(top)
+    except Exception:
+        pass
+    for d in cands:
+        if not d:
+            continue
+        m = os.path.join(base, re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(d)), "memory")
+        if os.path.isfile(os.path.join(m, "MEMORY.md")):
+            return m
+    if quiet:
+        return None
+    sys.exit("%s: нет памяти для %s - запустите из каталога проекта, задайте MEM_DIR "
+             "или поставьте память: install.sh --project <каталог>" % (os.path.basename(sys.argv[0]), os.getcwd()))
+
 MARK = Path(tempfile.gettempdir()) / ("memory-find-hook-%d" % os.getuid())
 STOP = {"этот", "эта", "это", "который", "когда", "чтобы", "почему", "сделай", "сделать",
         "проверь", "посмотри", "найди", "нужно", "надо", "можно", "тебе", "меня", "есть",
@@ -41,10 +72,13 @@ def main():
         if len(w) >= 4 and w not in STOP and w not in words:
             words.append(w)
     finder = shutil.which("memory-find") or str(Path(__file__).with_name("memory-find"))
-    if not words or not os.path.exists(finder):
+    # память именно этого проекта: каталог сессии из входа хука
+    mem = mem_dir(d.get("cwd"), quiet=True)
+    if not words or not mem or not os.path.exists(finder):
         return 0
     try:
-        out = subprocess.run([finder] + words[:8], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run([finder] + words[:8], capture_output=True, text=True, timeout=5,
+                             env=dict(os.environ, MEM_DIR=mem)).stdout
     except Exception:
         return 0
     keep = [l for l in out.splitlines() if not l.startswith("    ") or "open-" in l]

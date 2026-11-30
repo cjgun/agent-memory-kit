@@ -1,27 +1,36 @@
 #!/usr/bin/env bash
 # memory-sync - собрать «мозг» агента в один git-репозиторий и раздать копии.
 #
-# Что собирается в $BRAIN_DIR (по умолчанию ~/agent-brain):
-#   memory/   - память (MEM_DIR)
-#   skills/   - навыки ~/.claude/skills и выключенные ~/.claude/skills-off
-#   setup/    - ~/.claude/CLAUDE.md, settings.json, хуки, команды набора
-# Перед коммитом каждый файл проверяется на похожее на живые ключи. Файл с
-# находкой в репозиторий не попадает, его путь (без значения) пишется в
+# Что собирается в $BRAIN_DIR (по умолчанию ~/agent-brain), и только это:
+#   memory/<проект>/  - память проектов из ~/.config/agent-memory-kit/projects
+#                       (строка на каталог памяти; install.sh дописывает сам)
+#   skills/on, off    - ~/.claude/skills и ~/.claude/skills-off; навык-ссылка
+#                       остаётся ссылкой (SYNC_COPY_LINKS=1 - класть содержимое)
+#   setup/            - ~/.claude/CLAUDE.md, хуки, команды набора и из settings.json
+#                       только раздел hooks (SYNC_FULL_SETTINGS=1 - файл целиком)
+# В коммит идут только эти пути: посторонний файл в $BRAIN_DIR не попадёт.
+#
+# Перед коммитом каждый файл проверяется на похожее на живые ключи и пароли.
+# Файл с находкой в репозиторий не попадает, его путь (без значения) пишется в
 # SECRETS-REMOVED.md - чинить в источнике: значение заменить путём к файлу секрета.
+# Если такой файл уже был в прошлых коммитах, там он остаётся: историю надо
+# чистить отдельно (git filter-repo), об этом пометка в SECRETS-REMOVED.md.
 #
 # Раздача: адреса git в BRAIN_REMOTES (через пробел) в ~/.config/agent-memory-kit/env,
-# например "ssh://backup-host/srv/agent-brain". Копия на приёмнике - только
-# для чтения: правки делаются в источнике, иначе следующий прогон их затрёт.
+# например "ssh://backup-host/srv/agent-brain". Обычный push, без --force: если
+# на приёмнике другая история, раздача откажет и запишет ошибку в журнал, а не
+# затрёт её. Указывайте только свой отдельный репозиторий под копию.
 #
 #   memory-sync              сбор, коммит, раздача
 #   memory-sync --no-push    только сбор и коммит
 # Запускать по таймеру раз в 10 минут (пример - examples/memory-sync.timer).
 set -uo pipefail
 
-CFG="$HOME/.config/agent-memory-kit/env"
+CFG_DIR="$HOME/.config/agent-memory-kit"
+CFG="$CFG_DIR/env"
 # shellcheck disable=SC1090
 [[ -f "$CFG" ]] && source "$CFG"
-: "${MEM_DIR:?не задан MEM_DIR (переменная или $CFG)}"
+PROJECTS="$CFG_DIR/projects"
 BRAIN="${BRAIN_DIR:-$HOME/agent-brain}"
 REMOTES="${BRAIN_REMOTES:-}"
 LOG="${BRAIN_LOG:-$HOME/.cache/agent-memory-kit/memory-sync.log}"
@@ -36,16 +45,42 @@ log() { echo "$(date -Is) $*" >>"$LOG"; }
 RS=(rsync -a --mkpath --delete --exclude=.git --exclude='*.bak*' --exclude='__pycache__')
 [[ -d "$BRAIN/.git" ]] || git -C "$BRAIN" init -q -b main
 grep -qx '.sync.lock' "$BRAIN/.gitignore" 2>/dev/null || echo '.sync.lock' >>"$BRAIN/.gitignore"
+MANAGED=(memory skills setup SECRETS-REMOVED.md .gitignore)
 
 # --- 1. источники
-"${RS[@]}" "$MEM_DIR/" "$BRAIN/memory/"
-# Ссылки (навык-ссылка на общую библиотеку) на другой машине висят: кладём содержимое.
-[[ -d "$HOME/.claude/skills" ]]     && "${RS[@]}" --copy-links "$HOME/.claude/skills/"     "$BRAIN/skills/on/"
-[[ -d "$HOME/.claude/skills-off" ]] && "${RS[@]}" --copy-links "$HOME/.claude/skills-off/" "$BRAIN/skills/off/"
+mkdir -p "$BRAIN/memory"
+if [[ -f "$PROJECTS" ]]; then
+  keep=()
+  while IFS= read -r mem; do
+    [[ -z "$mem" || "$mem" == \#* ]] && continue
+    [[ -f "$mem/MEMORY.md" ]] || { log "нет памяти, пропуск: $mem"; continue; }
+    name="$(basename "$(dirname "$mem")")"          # слаг проекта Claude Code
+    "${RS[@]}" "$mem/" "$BRAIN/memory/$name/"
+    keep+=("$name")
+  done <"$PROJECTS"
+  # проект убран из списка - убрать и его копию
+  for d in "$BRAIN"/memory/*/; do
+    [[ -d "$d" ]] || continue
+    n="$(basename "$d")"
+    printf '%s\n' "${keep[@]+"${keep[@]}"}" | grep -qxF -- "$n" || rm -rf -- "$d"
+  done
+else
+  log "нет $PROJECTS: память не собирается (запустите install.sh)"
+fi
+LINKS=(); [[ "${SYNC_COPY_LINKS:-0}" == 1 ]] && LINKS=(--copy-links)
+[[ -d "$HOME/.claude/skills" ]]     && "${RS[@]}" ${LINKS[@]+"${LINKS[@]}"} "$HOME/.claude/skills/"     "$BRAIN/skills/on/"
+[[ -d "$HOME/.claude/skills-off" ]] && "${RS[@]}" ${LINKS[@]+"${LINKS[@]}"} "$HOME/.claude/skills-off/" "$BRAIN/skills/off/"
 mkdir -p "$BRAIN/setup"
-for f in CLAUDE.md settings.json; do
-  [[ -f "$HOME/.claude/$f" ]] && cp -f "$HOME/.claude/$f" "$BRAIN/setup/$f"
-done
+[[ -f "$HOME/.claude/CLAUDE.md" ]] && cp -f "$HOME/.claude/CLAUDE.md" "$BRAIN/setup/CLAUDE.md"
+if [[ -f "$HOME/.claude/settings.json" ]]; then
+  if [[ "${SYNC_FULL_SETTINGS:-0}" == 1 ]]; then
+    cp -f "$HOME/.claude/settings.json" "$BRAIN/setup/settings.json"
+  else
+    rm -f "$BRAIN/setup/settings.json"
+    python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); json.dump({"hooks": s.get("hooks", {})}, open(sys.argv[2], "w"), ensure_ascii=False, indent=2)' \
+      "$HOME/.claude/settings.json" "$BRAIN/setup/settings.hooks.json" 2>>"$LOG" || log "settings.json не разобран"
+  fi
+fi
 [[ -d "$HOME/.claude/hooks" ]] && "${RS[@]}" --exclude='*.log' "$HOME/.claude/hooks/" "$BRAIN/setup/hooks/"
 mkdir -p "$BRAIN/setup/bin"
 for c in memory-lint memory-find memory-stale memory-find-hook skills-rotate memory-sync; do
@@ -53,25 +88,63 @@ for c in memory-lint memory-find memory-stale memory-find-hook skills-rotate mem
 done
 
 # --- 2. секреты: файл с находкой в репозиторий не идёт
-RX='AIza[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN (RSA |OPENSSH |EC |DSA )?PRIVATE KEY'
-RX="$RX"'|sk-ant-[A-Za-z0-9_-]{20,}|sk-or-v1-[a-f0-9]{20,}|sk-[A-Za-z0-9_-]{32,}'
-RX="$RX"'|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}'
-RX="$RX"'|xox[bpas]-[A-Za-z0-9-]{20,}|[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}'
-RX="$RX"'|y0_[A-Za-z0-9_-]{20,}|AQVN[A-Za-z0-9_-]{10,}|OAuth [A-Za-z0-9_-]{20,}|Bearer [A-Za-z0-9_.-]{25,}'
-[[ -n "${SECRET_RX_EXTRA:-}" ]] && RX="$RX|$SECRET_RX_EXTRA"
-FOUND=$(grep -rlaE "$RX" "$BRAIN" --exclude-dir=.git --exclude=SECRETS-REMOVED.md 2>/dev/null | sort || true)
+FOUND=$(python3 - "$BRAIN" <<'PY'
+import os, re, sys
+root = sys.argv[1]
+known = re.compile(
+    r"AIza[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN (RSA |OPENSSH |EC |DSA )?PRIVATE KEY"
+    r"|sk-ant-[A-Za-z0-9_-]{20,}|sk-or-v1-[a-f0-9]{20,}|sk-[A-Za-z0-9_-]{32,}"
+    r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}"
+    r"|xox[bpas]-[A-Za-z0-9-]{20,}|[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}"
+    r"|y0_[A-Za-z0-9_-]{20,}|AQVN[A-Za-z0-9_-]{10,}|OAuth [A-Za-z0-9_-]{20,}|Bearer [A-Za-z0-9_.-]{25,}"
+    r"|://[^/\s:@]+:[^/\s:@]{6,}@")                  # пароль в адресе: proto://user:pass@host
+# пароль или ключ в присваивании: password=..., "token": "...", api_key: ...
+assign = re.compile(r"(?i)(pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)"
+                    r"[\"']?\s*[:=]\s*[\"']?([^\s\"',;]{8,})")
+extra = os.environ.get("SECRET_RX_EXTRA")
+extra = re.compile(extra) if extra else None
+
+def looks_secret(v):
+    if v[0] in "/~$<{%[(" or v.lower() in ("none", "null", "changeme", "example"):
+        return False                                  # путь, переменная, заглушка
+    if "/" in v and len(v) < 30:
+        return False                                  # путь к файлу секрета
+    return bool(re.search(r"\d", v)) or len(v) >= 16
+
+for d, dirs, files in os.walk(root):
+    dirs[:] = [x for x in dirs if x != ".git"]
+    for n in files:
+        p = os.path.join(d, n)
+        if n == "SECRETS-REMOVED.md" or os.path.islink(p):
+            continue
+        try:
+            t = open(p, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        if known.search(t) or (extra and extra.search(t)) or any(looks_secret(m.group(2)) for m in assign.finditer(t)):
+            print(p)
+PY
+)
+FOUND=$(sort <<<"$FOUND" | sed '/^$/d')
 {
-  echo "# Не попало в репозиторий: похоже на живые ключи"
+  echo "# Не попало в репозиторий: похоже на живые ключи или пароли"
   echo
   echo "Здесь только пути, без значений. Чинить в источнике: значение заменить путём к файлу секрета."
+  echo "«был в истории» - файл уже попадал в прошлые коммиты: там он остался, историю чистить"
+  echo "отдельно (git filter-repo) и сменить сам ключ."
   echo
   if [[ -z "$FOUND" ]]; then echo "Находок нет."; else
-    while read -r f; do echo "- ${f#"$BRAIN"/}"; rm -f "$f"; done <<<"$FOUND"; fi
+    while read -r f; do
+      rel="${f#"$BRAIN"/}"
+      hist=""; [[ -n "$(git -C "$BRAIN" log --oneline -1 -- "$rel" 2>/dev/null)" ]] && hist=" - был в истории"
+      echo "- $rel$hist"; rm -f "$f"
+    done <<<"$FOUND"
+  fi
 } >"$BRAIN/SECRETS-REMOVED.md"
 [[ -n "$FOUND" ]] && log "секреты: вырезано $(wc -l <<<"$FOUND") файл(ов)"
 
-# --- 3. коммит
-git -C "$BRAIN" add -A
+# --- 3. коммит: только свои пути
+git -C "$BRAIN" add -A -- "${MANAGED[@]}"
 if ! git -C "$BRAIN" diff --cached --quiet; then
   n=$(git -C "$BRAIN" diff --cached --name-only | wc -l)
   git -C "$BRAIN" -c user.name="${BRAIN_AUTHOR:-memory-sync}" -c user.email=memory-sync@localhost \
@@ -81,10 +154,10 @@ fi
 
 [[ $PUSH -eq 1 && -n "$REMOTES" ]] || exit 0
 
-# --- 4. раздача. На приёмнике удобно receive.denyCurrentBranch=updateInstead:
+# --- 4. раздача без --force. На приёмнике удобно receive.denyCurrentBranch=updateInstead:
 # push сразу обновляет файлы рабочей копии.
 for url in $REMOTES; do
-  if timeout 120 git -C "$BRAIN" push -q --force "$url" main 2>>"$LOG"; then log "раздано: $url"
-  else log "ОШИБКА раздачи: $url"; fi
+  if timeout 120 git -C "$BRAIN" push -q "$url" main 2>>"$LOG"; then log "раздано: $url"
+  else log "ОШИБКА раздачи: $url (другая история на приёмнике? не затираю - разберитесь руками)"; fi
 done
 exit 0
