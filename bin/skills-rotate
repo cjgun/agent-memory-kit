@@ -38,7 +38,23 @@ def desc(d, n):
     return (re.sub(r"\s+", " ", m.group(1)).strip(' >"') if m else "")[:150]
 
 
-READ_RX = re.compile(r"/skills(?:-off)?/([a-z0-9-]+)/")   # путь внутри каталога навыка
+PATH_RX = re.compile(r"/skills(?:-off)?/([a-z0-9-]+)(?=/|$|[\s'\"*])")  # каталог навыка или путь внутри
+# Bash засчитывается, только если путь навыка - аргумент команды чтения или поиска,
+# а не просто упомянут (echo, ls, cd, mkdir...).
+READERS = {"cat", "less", "more", "head", "tail", "sed", "awk", "grep", "egrep", "rg", "bat",
+           "view", "nl", "wc", "find", "fd", "tree", "python3", "python", "jq"}
+SEG_RX = re.compile(r"\|\|?|&&|;|\n|\$\(|`")
+
+
+def bash_reads(cmd):
+    out = []
+    for seg in SEG_RX.split(cmd):
+        words = seg.split()
+        while words and (words[0] in ("sudo", "env", "command", "time", "xargs") or "=" in words[0]):
+            words = words[1:]
+        if words and os.path.basename(words[0]) in READERS:
+            out += PATH_RX.findall(" ".join(words[1:]))
+    return out
 
 
 def skills_in(line):
@@ -64,11 +80,11 @@ def skills_in(line):
         if c.get("name") == "Skill" and isinstance(inp.get("skill"), str):
             out.append(inp["skill"])
         elif c.get("name") in ("Read", "Grep", "Glob"):
-            for k in ("file_path", "path"):
+            for k in ("file_path", "path") + (("pattern",) if c.get("name") == "Glob" else ()):
                 if isinstance(inp.get(k), str):
-                    out += READ_RX.findall(inp[k])[:1]
+                    out += PATH_RX.findall(inp[k])[:1]
         elif c.get("name") == "Bash" and isinstance(inp.get("command"), str):
-            out += READ_RX.findall(inp["command"])      # cat, sed -n, grep по SKILL.md
+            out += bash_reads(inp["command"])           # cat, sed -n, grep по SKILL.md
     return d, out
 
 

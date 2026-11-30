@@ -7,6 +7,8 @@
 #   ./install.sh --timers              включить таймеры systemd --user (memory-sync, skills-rotate)
 #   ./install.sh --force               заменить уже стоящие команды и хук (старые - рядом, .bak-<дата>)
 #   ./install.sh --dry-run             только показать, что будет сделано
+#   ./install.sh --remove-global-hooks убрать хуки набора из ~/.claude/settings.json
+#                                      (их ставила первая версия при любой установке)
 #
 # Без --project: ~/.claude/CLAUDE.md, ~/.claude/settings.json, ~/.claude/hooks - для всех проектов.
 # С --project:   <проект>/.claude/CLAUDE.md, <проект>/.claude/settings.local.json,
@@ -25,6 +27,7 @@ SETTINGS=1
 TIMERS=0
 FORCE=0
 DRY=0
+RMGLOBAL=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --project) PROJECT="$(cd "$2" && pwd)"; shift 2 ;;
@@ -32,7 +35,8 @@ while [[ $# -gt 0 ]]; do
     --timers) TIMERS=1; shift ;;
     --force) FORCE=1; shift ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --remove-global-hooks) RMGLOBAL=1; shift ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "неизвестный ключ: $1" >&2; exit 2 ;;
   esac
 done
@@ -77,6 +81,15 @@ put() {
 
 echo "agent-memory-kit: проект $PROJECT, настройки в $SCOPE$([[ $DRY -eq 1 ]] && echo ', ПРОБА: ничего не меняю')"
 
+# Claude Code сводит пути к слагу: project-alpha и project_alpha - один каталог памяти.
+# Хозяин памяти записан в .project-path; чужую память не занимаем.
+OWNER="$(cat "$MEM/.project-path" 2>/dev/null || true)"
+if [[ -n "$OWNER" && "$OWNER" != "$PROJECT" ]]; then
+  echo "ОТКАЗ: память $MEM уже принадлежит проекту $OWNER - Claude Code сводит" >&2
+  echo "  $PROJECT к тому же слагу и показал бы его память. Переименуйте каталог проекта." >&2
+  exit 1
+fi
+
 # 1. команды
 for f in "$HERE"/bin/*; do [[ -f "$f" ]] && put "$f" "$BIN/${f##*/}" 755; done
 case ":$PATH:" in *":$BIN:"*) ;; *) say "ВНИМАНИЕ: $BIN нет в PATH - добавьте в ~/.bashrc: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;; esac
@@ -96,7 +109,19 @@ EOF
   fi
   mark "$CFG_DIR/env"
 fi
-if ! grep -qxF "$MEM" "$CFG_DIR/projects" 2>/dev/null; then
+# первая версия (24d2cbd) держала единый MEM_DIR в env: его память - в список, строку - в комментарий
+OLDMEM="$(sed -n 's/^MEM_DIR="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$CFG_DIR/env" 2>/dev/null | tail -1)"
+if [[ -n "$OLDMEM" ]]; then
+  if [[ $DRY -eq 0 ]]; then
+    cp -p "$CFG_DIR/env" "$CFG_DIR/env.bak-$STAMP"
+    sed -i 's/^MEM_DIR=/# первая версия, больше не читается: MEM_DIR=/' "$CFG_DIR/env"
+    if [[ -f "$OLDMEM/MEMORY.md" ]] && ! grep -qxF -- "$OLDMEM" "$CFG_DIR/projects" 2>/dev/null; then
+      echo "$OLDMEM" >>"$CFG_DIR/projects"
+    fi
+  fi
+  mark "$CFG_DIR/env (MEM_DIR первой версии -> список проектов)"
+fi
+if ! grep -qxF -- "$MEM" "$CFG_DIR/projects" 2>/dev/null; then
   [[ $DRY -eq 0 ]] && { mkdir -p "$CFG_DIR"; echo "$MEM" >>"$CFG_DIR/projects"; }
   mark "$CFG_DIR/projects (+ строка проекта)"
 fi
@@ -109,6 +134,10 @@ if [[ ! -f "$MEM/MEMORY.md" ]]; then
 else
   [[ -e "$MEM/_aliases.json" ]] || { run cp "$HERE/templates/memory/_aliases.json" "$MEM/"; mark "$MEM/_aliases.json"; }
   say "память уже есть, не трогаю: $MEM/MEMORY.md"
+fi
+if [[ -z "$OWNER" ]]; then
+  [[ $DRY -eq 0 ]] && printf '%s\n' "$PROJECT" >"$MEM/.project-path"
+  mark "$MEM/.project-path (хозяин памяти)"
 fi
 
 # 4. хук и правила
@@ -132,43 +161,78 @@ if ! grep -q '<!-- agent-memory-kit -->' "$SCOPE/CLAUDE.md" 2>/dev/null; then
 fi
 
 # 6. settings: хуки, без дублей
-if [[ $SETTINGS -eq 1 ]]; then
-  add=$(python3 - "$SETTINGS_FILE" "$SCOPE/hooks/guard-bash.py" "$BIN/memory-find-hook" "$DRY" "$STAMP" <<'PY'
+# hooks_edit ФАЙЛ ДЕЙСТВИЕ: add - поставить хуки набора; drop - убрать их (для ~/.claude/settings.json
+# после первой версии). Печатает, что изменено; файл меняется только при изменениях, копия рядом.
+hooks_edit() {
+  python3 - "$1" "$2" "$SCOPE/hooks/guard-bash.py" "$BIN/memory-find-hook" "$CL/hooks/guard-bash.py" "$DRY" "$STAMP" <<'PY'
 import json, os, shlex, shutil, sys
-path, guard, finder, dry, stamp = sys.argv[1:6]
+path, action, guard, finder, gguard, dry, stamp = sys.argv[1:8]
 s = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {}
 hooks = s.setdefault("hooks", {})
-# Команду хука Claude Code запускает через оболочку: путь с пробелом - в кавычках
-# (иначе guard-bash падает с кодом 2 и блокирует все команды Bash).
-want = {
-    "PreToolUse": ("Bash", "python3 " + shlex.quote(guard), "python3 " + guard),
-    "UserPromptSubmit": (None, shlex.quote(finder), finder),
-}
-added = []
-for event, (matcher, cmd, old) in want.items():
-    lst = hooks.setdefault(event, [])
-    if old != cmd:   # запись прошлой версии без кавычек не работала - убрать
+changed = []
+if action == "drop":
+    ours = {"python3 " + gguard, "python3 " + shlex.quote(gguard), finder, shlex.quote(finder)}
+    for event in ("PreToolUse", "UserPromptSubmit"):
+        lst = hooks.get(event, [])
+        n = sum(len(e.get("hooks", [])) for e in lst)
         for e in lst:
-            e["hooks"] = [h for h in e.get("hooks", []) if h.get("command") != old]
+            e["hooks"] = [h for h in e.get("hooks", []) if h.get("command") not in ours]
         lst[:] = [e for e in lst if e.get("hooks")]
-    if not any(h.get("command") == cmd for e in lst for h in e.get("hooks", [])):
-        entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 10}]}
-        if matcher:
-            entry = {"matcher": matcher, **entry}
-        lst.append(entry); added.append(event)
-if added and dry != "1":
+        if sum(len(e.get("hooks", [])) for e in lst) != n:
+            changed.append("-" + event)
+else:
+    # Команду хука Claude Code запускает через оболочку: путь с пробелом - в кавычках
+    # (иначе guard-bash падает с кодом 2 и блокирует все команды Bash).
+    # onFailure: block - если хук не запустился, упал или не уложился в timeout,
+    # команда блокируется (по умолчанию Claude Code такую ошибку пропускает).
+    want = {
+        "PreToolUse": ("Bash", "python3 " + shlex.quote(guard), "python3 " + guard, "block"),
+        "UserPromptSubmit": (None, shlex.quote(finder), finder, None),
+    }
+    for event, (matcher, cmd, old, onfail) in want.items():
+        lst = hooks.setdefault(event, [])
+        if old != cmd:   # запись прошлой версии без кавычек не работала - убрать
+            for e in lst:
+                e["hooks"] = [h for h in e.get("hooks", []) if h.get("command") != old]
+            lst[:] = [e for e in lst if e.get("hooks")]
+        mine = [h for e in lst for h in e.get("hooks", []) if h.get("command") == cmd]
+        if not mine:
+            h = {"type": "command", "command": cmd, "timeout": 10}
+            entry = {"hooks": [h]}
+            if matcher:
+                entry = {"matcher": matcher, **entry}
+            lst.append(entry)
+            mine = [h]
+            changed.append(event)
+        for h in mine:
+            if onfail and h.get("onFailure") != onfail:
+                h["onFailure"] = onfail
+                if event not in changed:
+                    changed.append(event + " onFailure")
+if changed and dry != "1":
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path):
         shutil.copy2(path, path + ".bak-" + stamp)
     json.dump(s, open(path, "w"), ensure_ascii=False, indent=2)
-print(" ".join(added))
+print(" ".join(changed))
 PY
-)
-  if [[ -n "$add" ]]; then
-    mark "$SETTINGS_FILE (+ хуки $add)"
-  fi
+}
+if [[ $SETTINGS -eq 1 ]]; then
+  add=$(hooks_edit "$SETTINGS_FILE" add)
+  [[ -n "$add" ]] && mark "$SETTINGS_FILE (хуки: $add)"
 else
   say "settings не трогаю; пример хуков - examples/settings-hooks.json"
+fi
+if [[ "$SCOPE" != "$CL" && -f "$CL/settings.json" ]]; then
+  if [[ $RMGLOBAL -eq 1 ]]; then
+    dropped=$(hooks_edit "$CL/settings.json" drop)
+    [[ -n "$dropped" ]] && mark "$CL/settings.json (убраны хуки набора: $dropped)"
+  elif grep -qE 'guard-bash\.py|memory-find-hook' "$CL/settings.json"; then
+    say "ВНИМАНИЕ: в $CL/settings.json есть хуки набора - они действуют на все проекты"
+    say "  (их ставила первая версия). Убрать: ./install.sh --project $PROJECT --remove-global-hooks"
+  fi
+elif [[ $RMGLOBAL -eq 1 ]]; then
+  say "--remove-global-hooks - только вместе с --project"
 fi
 
 # 7. таймеры
@@ -188,7 +252,7 @@ if [[ ${#CHANGED[@]} -eq 0 ]]; then echo "Изменений нет."; else
 [[ $DRY -eq 1 ]] && exit 0
 
 echo
-PATH="$BIN:$PATH" MEM_DIR="$MEM" "$BIN/memory-lint" || true
+MEM_DIR="$MEM" python3 "$HERE/bin/memory-lint" || true   # своя версия, не стоящая в ~/.local/bin
 echo
 echo "Готово. Дальше: откройте $MEM/MEMORY.md, впишите свои правила и области; память"
 echo "наполняется по ходу работы. Проверка после правок - memory-lint."

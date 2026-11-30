@@ -11,8 +11,8 @@
 #   в guard-rules.json.
 # Настоящий запрет - права в системе: отдельный пользователь, нет ключей, нет доступа.
 #
-# Ошибка чтения правил или входа - команда блокируется (лучше остановиться, чем
-# молча пропустить всё): почините guard-rules.json.
+# Ошибка чтения правил (в том числе неверный тип поля), неверный вход или сбой самого
+# хука - команда блокируется кодом 2 (лучше остановиться, чем молча пропустить всё).
 import datetime
 import json
 import os
@@ -45,31 +45,55 @@ def matches(rule, cmd):
     return not any(re.search(p, cmd, re.I) for p in rule.get("none", []))
 
 
+def load_rules():
+    """Правила с проверкой типов: любое отклонение - исключение (и блок), а не тихий пропуск."""
+    cfg = json.load(open(RULES_FILE, encoding="utf-8"))
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("rules"), list):
+        raise ValueError("нужен объект с полем rules - списком")
+    allow = cfg.get("allow_owner_ok", True)
+    if not isinstance(allow, bool):
+        raise ValueError("allow_owner_ok - только true или false")
+    for i, r in enumerate(cfg["rules"]):
+        if not isinstance(r, dict):
+            raise ValueError("правило %d - не объект" % i)
+        if not isinstance(r.get("why", ""), str):
+            raise ValueError("правило %d: why - не строка" % i)
+        for k in ("all", "none"):
+            v = r.get(k, [])
+            if not isinstance(v, list) or not all(isinstance(p, str) and p for p in v):
+                raise ValueError("правило %d: %s - не список непустых строк" % (i, k))
+            for p in v:
+                re.compile(p)
+        if not r.get("all"):
+            raise ValueError("правило %d: пустой all (сработало бы на любую команду или ни на одну)" % i)
+    return cfg["rules"], allow
+
+
 def main():
     try:
         data = json.load(sys.stdin)
     except Exception as e:
         return block("вход хука не разобран (%s)" % e.__class__.__name__, "")
-    if not isinstance(data, dict) or data.get("tool_name") != "Bash":
+    if not isinstance(data, dict):
+        return block("вход хука - не объект", "")
+    if data.get("tool_name") != "Bash":
         return 0
-    cmd = (data.get("tool_input") or {}).get("command") or ""
+    ti = data.get("tool_input")
+    cmd = ti.get("command") if isinstance(ti, dict) else None
+    if not isinstance(cmd, str):
+        return block("в входе хука нет текста команды (tool_input.command)", "")
     try:
-        cfg = json.load(open(RULES_FILE, encoding="utf-8"))
-        rules = cfg["rules"]
-        for r in rules:
-            for p in r.get("all", []) + r.get("none", []):
-                re.compile(p)
-        allow_ok = cfg.get("allow_owner_ok", True) is not False
+        rules, allow_ok = load_rules()
     except Exception as e:
         return block("правила %s не читаются (%s: %s), почините файл"
                      % (RULES_FILE, e.__class__.__name__, str(e)[:120]), cmd)
     # Чтение одной командой (grep по исходникам) - не действие.
-    if re.match(r"\s*(grep|rg|cat|less|head|tail|wc|sed\s+-n)\b", cmd) and not re.search(r"[|;&<>`$]", cmd):
+    if re.match(r"\s*(grep|rg|cat|less|head|tail|wc|sed\s+-n)\b", cmd) and not re.search(r"[|;&<>`$\n]", cmd):
         return 0
     for rule in rules:
         if not matches(rule, cmd):
             continue
-        why = rule.get("why", "запрещённая команда")
+        why = rule.get("why") or "запрещённая команда"
         ok = re.search(r"#\s*owner-ok:\s*(\S.*)", cmd) if allow_ok else None
         if ok:
             log("OWNER-OK [%s] %s :: %s" % (why, ok.group(1)[:200], cmd[:300].replace("\n", " ")))
@@ -82,4 +106,12 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Любой непойманный сбой - тоже блок (код 2): код 1 Claude Code считает
+    # неблокирующей ошибкой и выполнил бы команду.
+    try:
+        rc = main()
+    except BaseException as e:
+        if isinstance(e, SystemExit) and e.code in (0, 2):
+            raise
+        rc = block("сбой хука (%s)" % e.__class__.__name__, "")
+    sys.exit(rc)

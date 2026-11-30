@@ -23,6 +23,9 @@ def mem_dir(start=None, quiet=False):
     ~/.claude/projects/<слаг>/memory для первого из: start, CLAUDE_PROJECT_DIR,
     текущий каталог, корень git текущего каталога - у которого есть MEMORY.md.
     Общего каталога «на все проекты» нет: память одного проекта не попадает в другой.
+    Слаг (всё, кроме букв и цифр, - дефис) у project-alpha и project_alpha один и тот же:
+    install.sh пишет в память файл .project-path с каталогом проекта, и память
+    с чужим .project-path не берётся.
     """
     if os.environ.get("MEM_DIR"):
         return os.environ["MEM_DIR"]
@@ -35,14 +38,27 @@ def mem_dir(start=None, quiet=False):
         cands.append(top)
     except Exception:
         pass
+    other = None
     for d in cands:
         if not d:
             continue
-        m = os.path.join(base, re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(d)), "memory")
-        if os.path.isfile(os.path.join(m, "MEMORY.md")):
-            return m
+        d = os.path.abspath(d)
+        m = os.path.join(base, re.sub(r"[^A-Za-z0-9]", "-", d), "memory")
+        if not os.path.isfile(os.path.join(m, "MEMORY.md")):
+            continue
+        try:
+            owner = open(os.path.join(m, ".project-path"), encoding="utf-8").read().strip()
+        except OSError:
+            owner = ""
+        if owner and owner != d:
+            other = other or (d, owner)
+            continue
+        return m
     if quiet:
         return None
+    if other:
+        sys.exit("%s: память для %s занята проектом %s (Claude Code сводит оба пути к одному "
+                 "слагу) - переименуйте каталог или задайте MEM_DIR" % ((os.path.basename(sys.argv[0]),) + other))
     sys.exit("%s: нет памяти для %s - запустите из каталога проекта, задайте MEM_DIR "
              "или поставьте память: install.sh --project <каталог>" % (os.path.basename(sys.argv[0]), os.getcwd()))
 
@@ -128,10 +144,10 @@ def main():
     if a == ["--selftest"]:
         return selftest()
     r = search(a)
-    if not r:
+    ot = open_items(patterns(a))           # совпадение только в открытом - тоже находка
+    if not r and not ot:
         print("ничего не найдено:", " ".join(a))
         return 1
-    ot = open_items(patterns(a))
     if ot:
         print("ОТКРЫТОЕ:")
         for l in ot:
