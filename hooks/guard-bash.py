@@ -6,10 +6,22 @@
 # - хук видит только текст команды: вызов изнутри скрипта, другой инструмент
 #   (Write, Edit) или хитро собранная строка мимо него пройдут;
 # - пометку «# owner-ok: <что разрешено>» агент технически может поставить сам.
-#   Она пишется в журнал guard-bash.log, а правило «ставить только после слова
+#   Она пишется в журнал, а правило «ставить только после слова
 #   человека» держится на инструкции агенту. Не нужна - "allow_owner_ok": false
 #   в guard-rules.json.
 # Настоящий запрет - права в системе: отдельный пользователь, нет ключей, нет доступа.
+#
+# Журнал - ~/.cache/agent-memory-kit/guard-bash.log (права 600; другой путь - GUARD_LOG).
+# В нём текст заблокированных и разрешённых пометкой команд, до 300 знаков: пароль,
+# написанный прямо в команде, окажется в журнале. Поэтому журнал лежит не рядом с хуком:
+# при установке в проект он попадал бы в дерево проекта и в его git.
+#
+# Поля правила, кроме all и none:
+#   "per_command": true - шаблоны должны совпасть в одной простой команде (строка режется
+#       по ; && || | & ( ) ` $( и переводам строки), а не где угодно в строке: иначе
+#       «rm -rf dist && git push origin main» выглядит как принудительный push;
+#   "also_reads": true  - правило действует и на команду-чтение (см. READ ниже); нужно
+#       для запретов на чтение: файлы секретов, ключи.
 #
 # Ошибка чтения правил (в том числе неверный тип поля), неверный вход или сбой самого
 # хука - команда блокируется кодом 2 (лучше остановиться, чем молча пропустить всё).
@@ -21,12 +33,15 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RULES_FILE = os.path.join(HERE, "guard-rules.json")
-LOG = os.path.join(HERE, "guard-bash.log")
+LOG = os.environ.get("GUARD_LOG") or os.path.expanduser("~/.cache/agent-memory-kit/guard-bash.log")
+SEG = re.compile(r"\|\||&&|[;|&\n()`]|\$\(")       # границы простых команд (кавычки не разбираются)
 
 
 def log(line):
     try:
-        with open(LOG, "a") as f:
+        os.makedirs(os.path.dirname(LOG), mode=0o700, exist_ok=True)
+        fd = os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write(datetime.datetime.now().strftime("%F %T ") + line + "\n")
     except OSError:
         pass
@@ -39,10 +54,15 @@ def block(why, cmd):
 
 
 def matches(rule, cmd):
-    """Все шаблоны all - есть в команде, ни одного из none - нет."""
-    if not all(re.search(p, cmd, re.I) for p in rule.get("all", [])):
-        return False
-    return not any(re.search(p, cmd, re.I) for p in rule.get("none", []))
+    """Все шаблоны all - есть в команде, ни одного из none - нет.
+    per_command - то же, но внутри одной простой команды из строки."""
+    def one(text):
+        if not all(re.search(p, text, re.I) for p in rule.get("all", [])):
+            return False
+        return not any(re.search(p, text, re.I) for p in rule.get("none", []))
+    if rule.get("per_command"):
+        return any(one(seg) for seg in SEG.split(cmd))
+    return one(cmd)
 
 
 def load_rules():
@@ -64,6 +84,9 @@ def load_rules():
                 raise ValueError("правило %d: %s - не список непустых строк" % (i, k))
             for p in v:
                 re.compile(p)
+        for k in ("per_command", "also_reads"):
+            if not isinstance(r.get(k, False), bool):
+                raise ValueError("правило %d: %s - только true или false" % (i, k))
         if not r.get("all"):
             raise ValueError("правило %d: пустой all (сработало бы на любую команду или ни на одну)" % i)
     return cfg["rules"], allow
@@ -89,9 +112,11 @@ def main():
                      % (RULES_FILE, e.__class__.__name__, str(e)[:120]), cmd)
     # Чтение одной командой (grep по исходникам) - не действие. sed и rg сюда не входят:
     # у sed есть команды e (выполнить) и w (записать), rg --pre запускает программу.
-    if re.match(r"\s*(grep|cat|head|tail|wc)\s", cmd) and not re.search(r"[|;&<>`$\n\\]", cmd):
-        return 0
+    # Такую команду проверяют только правила с "also_reads": true (запреты на чтение).
+    read = bool(re.match(r"\s*(grep|cat|head|tail|wc)\s", cmd) and not re.search(r"[|;&<>`$\n\\]", cmd))
     for rule in rules:
+        if read and not rule.get("also_reads"):
+            continue
         if not matches(rule, cmd):
             continue
         why = rule.get("why") or "запрещённая команда"

@@ -15,6 +15,7 @@
 #                <проект>/.claude/hooks - только этот проект; из общего - команды в
 #                ~/.local/bin и строка в ~/.config/agent-memory-kit/projects.
 # Память всегда - ~/.claude/projects/<слаг проекта>/memory, там её ищет Claude Code.
+# Каталог внутри git-репозитория: память - по корню репозитория (так считает Claude Code).
 #
 # Ничего существующего не перезаписывает: файл с тем же именем и другим содержимым
 # пропускается с предупреждением (замена - только с --force); CLAUDE.md и settings
@@ -36,7 +37,7 @@ while [[ $# -gt 0 ]]; do
     --force) FORCE=1; shift ;;
     --dry-run) DRY=1; shift ;;
     --remove-global-hooks) RMGLOBAL=1; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "неизвестный ключ: $1" >&2; exit 2 ;;
   esac
 done
@@ -55,7 +56,17 @@ else
 fi
 # Claude Code хранит авто-память проекта в ~/.claude/projects/<путь, где не буквы и цифры - дефисы>/memory
 # (та же функция slug, что в командах; sed не годится - зависит от локали и не знает обрезки)
-SLUG="$(python3 - "$PROJECT" "$HERE/bin/memory-find" <<'PY'
+# Память Claude Code держит по корню git-репозитория (у подкаталога - корень, у worktree -
+# основной репозиторий; проверено на 2.1.332), вне git - по самому каталогу.
+MEMROOT="$(python3 - "$PROJECT" "$HERE/bin/memory-find" <<'PY'
+import os, re, sys
+src = open(sys.argv[2], encoding="utf-8").read()
+exec(re.search(r"def git_root\(d\):.*?\n(?=\n)", src, re.S).group(0))
+print(git_root(sys.argv[1]) or sys.argv[1])
+PY
+)"
+[[ -n "$MEMROOT" ]] || { echo "не определён корень проекта" >&2; exit 1; }
+SLUG="$(python3 - "$MEMROOT" "$HERE/bin/memory-find" <<'PY'
 import re, sys
 src = open(sys.argv[2], encoding="utf-8").read()
 exec(re.search(r"def slug\(path\):.*?\n(?=\n)", src, re.S).group(0))
@@ -93,10 +104,14 @@ echo "agent-memory-kit: проект $PROJECT, настройки в $SCOPE$([[ 
 
 # Claude Code сводит пути к слагу: project-alpha и project_alpha - один каталог памяти.
 # Хозяин памяти записан в .project-path; чужую память не занимаем.
+if [[ "$MEMROOT" != "$PROJECT" ]]; then
+  say "ВНИМАНИЕ: $PROJECT внутри git-репозитория $MEMROOT - Claude Code держит память"
+  say "  по корню репозитория, память ставится для него: $MEM"
+fi
 OWNER="$(cat "$MEM/.project-path" 2>/dev/null || true)"
-if [[ -n "$OWNER" && "$OWNER" != "$PROJECT" ]]; then
+if [[ -n "$OWNER" && "$OWNER" != "$MEMROOT" ]]; then
   echo "ОТКАЗ: память $MEM уже принадлежит проекту $OWNER - Claude Code сводит" >&2
-  echo "  $PROJECT к тому же слагу и показал бы его память. Переименуйте каталог проекта." >&2
+  echo "  $MEMROOT к тому же слагу и показал бы его память. Переименуйте каталог проекта." >&2
   exit 1
 fi
 
@@ -151,8 +166,13 @@ else
   say "память уже есть, не трогаю: $MEM/MEMORY.md"
 fi
 if [[ -z "$OWNER" ]]; then
-  [[ $DRY -eq 0 ]] && printf '%s\n' "$PROJECT" >"$MEM/.project-path"
+  [[ $DRY -eq 0 ]] && printf '%s\n' "$MEMROOT" >"$MEM/.project-path"
   mark "$MEM/.project-path (хозяин памяти)"
+fi
+# где лежат настройки проекта (хук, правила, CLAUDE.md) - чтобы memory-sync взял их в копию
+if [[ "$SCOPE" != "$CL" && "$(cat "$MEM/.project-scope" 2>/dev/null || true)" != "$SCOPE" ]]; then
+  [[ $DRY -eq 0 ]] && printf '%s\n' "$SCOPE" >"$MEM/.project-scope"
+  mark "$MEM/.project-scope (настройки проекта для memory-sync)"
 fi
 
 # 4. хук и правила
@@ -160,6 +180,11 @@ put "$HERE/hooks/guard-bash.py" "$SCOPE/hooks/guard-bash.py" 755
 if [[ ! -f "$SCOPE/hooks/guard-rules.json" ]]; then
   run cp "$HERE/hooks/guard-rules.json" "$SCOPE/hooks/"
   mark "$SCOPE/hooks/guard-rules.json (примеры - замените своими)"
+fi
+# прошлые версии писали журнал рядом с хуком (в проекте - в его дереве, с текстом команд)
+if [[ -f "$SCOPE/hooks/guard-bash.log" ]]; then
+  say "ВНИМАНИЕ: старый журнал $SCOPE/hooks/guard-bash.log - в нём текст команд; новый журнал -"
+  say "  ~/.cache/agent-memory-kit/guard-bash.log. Старый перенесите или удалите, в git проекта не кладите."
 fi
 if [[ "$SCOPE" == "$CL" && -z "$(ls -A "$CL/skills" 2>/dev/null)" ]]; then   # пример навыка - только в пустой каталог
   run mkdir -p "$CL/skills/example-skill"; run cp "$HERE/templates/skill/SKILL.md" "$CL/skills/example-skill/"

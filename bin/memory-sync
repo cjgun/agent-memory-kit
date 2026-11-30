@@ -8,6 +8,11 @@
 #                       остаётся ссылкой (SYNC_COPY_LINKS=1 - класть содержимое)
 #   setup/            - ~/.claude/CLAUDE.md, хуки, команды набора и из settings.json
 #                       только раздел hooks (SYNC_FULL_SETTINGS=1 - файл целиком)
+#   setup/projects/<проект>/ - то же для проекта, поставленного с --project:
+#                       <проект>/.claude/hooks (правила guard-bash), CLAUDE.md и раздел
+#                       hooks из settings.local.json
+# Память из списка, у которой пропал MEMORY.md, - ошибка (код 1): прежняя копия остаётся,
+# остальное собирается. Проект снят - уберите его строку из списка.
 # В коммит идут только эти пути (и проверяются на секреты тоже только они): посторонний
 # файл в $BRAIN_DIR не попадёт в коммит и не тронется, даже если уже лежит в индексе git.
 # Любая ошибка (копирование, проверка секретов, git) - код выхода 1 и строка в журнале.
@@ -64,24 +69,69 @@ for x in .sync.lock .sync.lock.d; do grep -qxF "$x" "$BRAIN/.gitignore" 2>/dev/n
 MANAGED=(memory skills setup SECRETS-REMOVED.md .gitignore)
 
 # --- 1. источники
-mkdir -p "$BRAIN/memory"
+mkdir -p "$BRAIN/memory" "$BRAIN/setup"
 fail() { log "ОШИБКА: $*"; echo "memory-sync: $*" >&2; exit 1; }
+SOFT=0     # ошибка, после которой остальное всё же собирается и коммитится; код выхода - 1
+# mirror ИСТОЧНИК КОПИЯ [ключи rsync]: нет источника - нет и копии (иначе в git висело бы старое)
+mirror() {
+  local src="$1" dst="$2"; shift 2
+  if [[ -d "$src" ]]; then mkdir -p "$dst"; "${RS[@]}" "$@" "$src/" "$dst/" || fail "не скопировано: $src"
+  else rm -rf -- "$dst"; fi
+}
+# one_file ИСТОЧНИК КОПИЯ: нет источника - нет и копии
+one_file() {
+  if [[ -f "$1" ]]; then cp -f "$1" "$2" || fail "не скопирован $1"; else rm -f "$2"; fi
+}
+# settings_copy ФАЙЛ КАТАЛОГ ИМЯ: из settings - только раздел hooks в ИМЯ.hooks.json
+# (SYNC_FULL_SETTINGS=1 - файл целиком в ИМЯ.json)
+settings_copy() {
+  local src="$1" dir="$2" base="$3"
+  rm -f "$dir/$base.json" "$dir/$base.hooks.json"
+  [[ -f "$src" ]] || return 0
+  if [[ "${SYNC_FULL_SETTINGS:-0}" == 1 ]]; then
+    cp -f "$src" "$dir/$base.json" || fail "не скопирован $src"
+  else
+    python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); json.dump({"hooks": s.get("hooks", {})}, open(sys.argv[2], "w"), ensure_ascii=False, indent=2)' \
+      "$src" "$dir/$base.hooks.json" 2>>"$LOG" || fail "$src не разобран, коммит не делаю"
+  fi
+}
 if [[ -f "$PROJECTS" ]]; then
   keep=()
   while IFS= read -r mem || [[ -n "$mem" ]]; do       # и последняя строка без перевода строки
     [[ -z "$mem" || "$mem" == \#* ]] && continue
-    [[ -f "$mem/MEMORY.md" ]] || { log "нет памяти, пропуск: $mem"; continue; }
     name="$(basename "$(dirname "$mem")")"          # слаг проекта Claude Code
     if printf '%s\n' "${keep[@]+"${keep[@]}"}" | grep -qxF -- "$name"; then
       log "повтор каталога памяти в списке, пропуск: $mem"; continue
     fi
+    keep+=("$name")
+    if [[ ! -f "$mem/MEMORY.md" ]]; then
+      # память из списка пропала (удалён MEMORY.md, не смонтирован диск): прежняя копия
+      # остаётся как была, прогон заканчивается кодом 1. Проект снят - уберите строку из списка.
+      log "ОШИБКА: нет памяти $mem - копия не обновлена и не удалена; проект снят - уберите строку из $PROJECTS"
+      echo "memory-sync: нет памяти $mem (строка в $PROJECTS)" >&2
+      SOFT=1; continue
+    fi
     mkdir -p "$BRAIN/memory/$name"
     "${RS[@]}" "$mem/" "$BRAIN/memory/$name/" || fail "не скопирована память $mem"
-    keep+=("$name")
+    # настройки проекта (install.sh --project): хук, правила, CLAUDE.md, раздел hooks
+    scope="$(cat "$mem/.project-scope" 2>/dev/null || true)"
+    if [[ -z "$scope" ]]; then
+      scope="$(cat "$mem/.project-path" 2>/dev/null || true)"; [[ -n "$scope" ]] && scope="$scope/.claude"
+    fi
+    ps="$BRAIN/setup/projects/$name"
+    if [[ -n "$scope" && -d "$scope" && ! "$scope" -ef "$HOME/.claude" ]]; then
+      mkdir -p "$ps"
+      mirror "$scope/hooks" "$ps/hooks" --exclude='*.log'
+      one_file "$scope/CLAUDE.md" "$ps/CLAUDE.md"
+      settings_copy "$scope/settings.local.json" "$ps" settings.local
+      rmdir "$ps" 2>/dev/null || true               # в проекте нет ничего своего - пустой каталог не нужен
+    else
+      rm -rf -- "$ps"
+    fi
   done <"$PROJECTS"
   # всё, чего нет в списке (убранный проект, плоские файлы первой версии) - убрать из копии
   shopt -s nullglob dotglob
-  for d in "$BRAIN"/memory/*; do
+  for d in "$BRAIN"/memory/* "$BRAIN"/setup/projects/*; do
     n="$(basename "$d")"
     printf '%s\n' "${keep[@]+"${keep[@]}"}" | grep -qxF -- "$n" || rm -rf -- "$d"
   done
@@ -90,26 +140,10 @@ else
   log "нет $PROJECTS: память не собирается (запустите install.sh)"
 fi
 LINKS=(); [[ "${SYNC_COPY_LINKS:-0}" == 1 ]] && LINKS=(--copy-links)
-# mirror ИСТОЧНИК КОПИЯ [ключи rsync]: нет источника - нет и копии (иначе в git висело бы старое)
-mirror() {
-  local src="$1" dst="$2"; shift 2
-  if [[ -d "$src" ]]; then mkdir -p "$dst"; "${RS[@]}" "$@" "$src/" "$dst/" || fail "не скопировано: $src"
-  else rm -rf -- "$dst"; fi
-}
 mirror "$HOME/.claude/skills"     "$BRAIN/skills/on"  ${LINKS[@]+"${LINKS[@]}"}
 mirror "$HOME/.claude/skills-off" "$BRAIN/skills/off" ${LINKS[@]+"${LINKS[@]}"}
-mkdir -p "$BRAIN/setup"
-if [[ -f "$HOME/.claude/CLAUDE.md" ]]; then cp -f "$HOME/.claude/CLAUDE.md" "$BRAIN/setup/CLAUDE.md" || fail "не скопирован CLAUDE.md"
-else rm -f "$BRAIN/setup/CLAUDE.md"; fi
-if [[ -f "$HOME/.claude/settings.json" ]]; then
-  if [[ "${SYNC_FULL_SETTINGS:-0}" == 1 ]]; then
-    cp -f "$HOME/.claude/settings.json" "$BRAIN/setup/settings.json"
-  else
-    rm -f "$BRAIN/setup/settings.json"
-    python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); json.dump({"hooks": s.get("hooks", {})}, open(sys.argv[2], "w"), ensure_ascii=False, indent=2)' \
-      "$HOME/.claude/settings.json" "$BRAIN/setup/settings.hooks.json" 2>>"$LOG" || fail "settings.json не разобран, коммит не делаю"
-  fi
-fi
+one_file "$HOME/.claude/CLAUDE.md" "$BRAIN/setup/CLAUDE.md"
+settings_copy "$HOME/.claude/settings.json" "$BRAIN/setup" settings
 mirror "$HOME/.claude/hooks" "$BRAIN/setup/hooks" --exclude='*.log'
 rm -rf "$BRAIN/setup/bin"; mkdir -p "$BRAIN/setup/bin"      # убранная команда уходит и из копии
 for c in memory-lint memory-find memory-stale memory-find-hook skills-rotate memory-sync; do
@@ -199,11 +233,11 @@ if ! git -C "$BRAIN" diff --cached --quiet -- "${paths[@]}"; then
   log "коммит $(git -C "$BRAIN" rev-parse --short HEAD): $n файл(ов)"
 fi
 
-[[ $PUSH -eq 1 && -n "$REMOTES" ]] || exit 0
+[[ $PUSH -eq 1 && -n "$REMOTES" ]] || exit $SOFT
 
 # --- 4. раздача без --force. На приёмнике удобно receive.denyCurrentBranch=updateInstead:
 # push сразу обновляет файлы рабочей копии.
-rc=0
+rc=$SOFT
 TO=(); command -v timeout >/dev/null && TO=(timeout 120)
 for url in $REMOTES; do
   if ${TO[@]+"${TO[@]}"} git -C "$BRAIN" push -q "$url" main 2>>"$LOG"; then log "раздано: $url"

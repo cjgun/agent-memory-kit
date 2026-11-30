@@ -38,33 +38,56 @@ def slug(path):
     return s[:200] + "-" + b36
 
 
+def git_root(d):
+    """Корень git для каталога - как его берёт Claude Code под память (проверено на 2.1.332):
+    у подкаталога - корень репозитория, у worktree - основной репозиторий. Не git - None."""
+    try:
+        import subprocess
+        r = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=3)
+        if r.returncode != 0:
+            return None
+        top, common = r.stdout.splitlines()[:2]
+    except Exception:
+        return None
+    common = os.path.realpath(os.path.join(d, common))
+    if os.path.basename(common) == ".git":
+        return os.path.dirname(common)
+    return os.path.realpath(top)
+
+
 def mem_dir(start=None, quiet=False):
     """Каталог памяти текущего проекта.
 
-    MEM_DIR из окружения - если задан явно. Иначе память Claude Code
-    ~/.claude/projects/<слаг>/memory для первого из: start, CLAUDE_PROJECT_DIR,
-    текущий каталог, корень git текущего каталога - у которого есть MEMORY.md.
+    MEM_DIR из окружения - если задан явно (нет там MEMORY.md - отказ, а не пустой ответ).
+    Иначе память Claude Code ~/.claude/projects/<слаг>/memory для первого из: start,
+    CLAUDE_PROJECT_DIR, текущий каталог - у которого есть MEMORY.md. Для каталога внутри
+    git сначала берётся корень репозитория (у worktree - основной репозиторий): так память
+    держит сам Claude Code; потом сам каталог (установки прошлых версий).
     Общего каталога «на все проекты» нет: память одного проекта не попадает в другой.
     Слаг (всё, кроме букв и цифр, - дефис) у project-alpha и project_alpha один и тот же:
     install.sh пишет в память файл .project-path с каталогом проекта, и память
     с чужим .project-path не берётся.
     """
-    if os.environ.get("MEM_DIR"):
-        return os.environ["MEM_DIR"]
+    me = os.path.basename(sys.argv[0])
+    env = os.environ.get("MEM_DIR")
+    if env:
+        if os.path.isfile(os.path.join(env, "MEMORY.md")):
+            return env
+        if quiet:
+            return None
+        sys.exit("%s: MEM_DIR=%s - там нет MEMORY.md (неверный путь?)" % (me, env))
     base = os.path.expanduser("~/.claude/projects")
-    cands = [start, os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd()]
-    try:
-        import subprocess
-        top = subprocess.run(["git", "-C", start or os.getcwd(), "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, timeout=3).stdout.strip()
-        cands.append(top)
-    except Exception:
-        pass
-    other = None
-    for d in cands:
+    cands = []
+    for d in (start, os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd()):
         if not d:
             continue
         d = os.path.realpath(d)        # Claude Code берёт реальный путь (ссылка - по цели)
+        for x in (git_root(d), d):
+            if x and x not in cands:
+                cands.append(x)
+    other = None
+    for d in cands:
         m = os.path.join(base, slug(d), "memory")
         if not os.path.isfile(os.path.join(m, "MEMORY.md")):
             continue
@@ -80,9 +103,9 @@ def mem_dir(start=None, quiet=False):
         return None
     if other:
         sys.exit("%s: память для %s занята проектом %s (Claude Code сводит оба пути к одному "
-                 "слагу) - переименуйте каталог или задайте MEM_DIR" % ((os.path.basename(sys.argv[0]),) + other))
+                 "слагу) - переименуйте каталог или задайте MEM_DIR" % ((me,) + other))
     sys.exit("%s: нет памяти для %s - запустите из каталога проекта, задайте MEM_DIR "
-             "или поставьте память: install.sh --project <каталог>" % (os.path.basename(sys.argv[0]), os.getcwd()))
+             "или поставьте память: install.sh --project <каталог>" % (me, os.getcwd()))
 
 # Метки «сессия уже получила подсказку» - в своём каталоге, не в общем /tmp; старше 2 суток убираются.
 MARK = Path(os.path.expanduser("~/.cache/agent-memory-kit/hook-marks"))

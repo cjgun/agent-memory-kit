@@ -4,8 +4,8 @@
 Каждый навык в ~/.claude/skills - это строка описания в каждом запросе к модели.
 Навыки, которые давно не вызывались, переезжают в ~/.claude/skills-off и не
 тратят контекст; там же INDEX.md - список, чтобы найти и вернуть.
-Использование = вызов Skill или чтение файла навыка (Read, Grep, Glob или cat/sed в Bash),
-по журналам сессий
+Использование = вызов Skill, команда человека /имя-навыка или чтение файла навыка
+(Read, Grep, Glob или cat/sed в Bash), по журналам сессий
 ~/.claude/projects/**/*.jsonl. Новый или возвращённый навык получает N дней льготы.
 
     skills-rotate              вхолостую: показать, что уберётся
@@ -44,6 +44,7 @@ PATH_RX = re.compile(r"/skills(?:-off)?/([a-z0-9-]+)(?=/|$|[\s'\"*])")  # кат
 READERS = {"cat", "less", "more", "head", "tail", "sed", "awk", "grep", "egrep", "rg", "bat",
            "view", "nl", "wc", "find", "fd", "tree", "python3", "python", "jq"}
 SEG_RX = re.compile(r"\|\|?|&&|;|\n|\$\(|`")
+CMD_RX = re.compile(r"<command-name>/?([A-Za-z0-9][A-Za-z0-9_.-]*)</command-name>")
 
 
 def bash_reads(cmd):
@@ -66,13 +67,20 @@ def skills_in(line):
         o = json.loads(line)
     except ValueError:
         return None, []
-    if not isinstance(o, dict) or o.get("type") != "assistant":
+    if not isinstance(o, dict) or o.get("type") not in ("assistant", "user"):
         return None, []
     d = str(o.get("timestamp", ""))[:10]
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
         return None, []
     msg = o.get("message")
     content = msg.get("content") if isinstance(msg, dict) else None
+    if o["type"] == "user":
+        # человек набрал /имя-навыка: в журнале это сообщение пользователя с
+        # <command-name>/имя</command-name>, вызова Skill от модели при этом нет
+        if isinstance(content, list):
+            content = " ".join(c.get("text", "") for c in content
+                               if isinstance(c, dict) and isinstance(c.get("text"), str))
+        return d, CMD_RX.findall(content) if isinstance(content, str) else []
     out = []
     for c in content if isinstance(content, list) else []:
         if not isinstance(c, dict) or c.get("type") != "tool_use":
@@ -136,7 +144,7 @@ def main():
         if os.path.getmtime(f) < since:
             continue
         for line in open(f, encoding="utf-8", errors="replace"):
-            if "tool_use" not in line:
+            if "tool_use" not in line and "command-name" not in line:
                 continue
             d, hits = skills_in(line)
             for n in hits:

@@ -3,6 +3,7 @@
 # guard-bash, skills-rotate, обновление с первой версии. Запуск: tests/check.sh "$PWD" "$(mktemp -d)"
 KIT="$(cd "$1" && pwd)"; mkdir -p "$2"; W="$(cd "$2" && pwd)"
 [[ "$W" == *" "* ]] && { echo "рабочий каталог - без пробелов (пробелы в пути проверяет раздел 7)" >&2; exit 2; }
+export GUARD_LOG="$W/guard-test.log"   # иначе хук писал бы в настоящий ~/.cache запускающего
 pass=0; fail=0
 ok()  { echo "  OK   $*"; pass=$((pass+1)); }
 bad() { echo "  FAIL $*"; fail=$((fail+1)); }
@@ -229,16 +230,23 @@ H=$W/h11; mkdir -p $H; E=$(env_for $H)
 (cd $KIT && $E ./install.sh >/dev/null 2>&1)
 MO=$H/.claude/projects/$(echo $H | sed 's/[^A-Za-z0-9]/-/g')/memory
 printf -- '---\nname: keep\ndescription: k\n---\nважное, пробел в имени файла\n' > "$MO/keep note.md"
+# своя память: примеры шаблона убраны, область переименована (README, «После установки», шаг 3)
+rm $MO/area-example.md $MO/open-example.md $MO/example-note.md
+printf '# Память\n\n## Области знаний\n\n- [Серверы](area-servers.md) - серверы\n' > $MO/MEMORY.md
+printf -- '---\nname: area-servers\ndescription: индекс\n---\n- [Важное](keep note.md) - k\n' > $MO/area-servers.md
 mkdir -p $H/.claude/skills/own-skill; printf -- '---\nname: own-skill\ndescription: x\n---\nтело\n' > $H/.claude/skills/own-skill/SKILL.md
 $E memory-sync --no-push
 N=$W/h12; mkdir -p $N; EN=$(env_for $N)
 git clone -q $H/agent-brain $N/agent-brain
-(cd $KIT && $EN ./install.sh >/dev/null 2>&1)
 SO=$(echo $H | sed 's/[^A-Za-z0-9]/-/g'); SN=$(echo $N | sed 's/[^A-Za-z0-9]/-/g'); B=$N/agent-brain
+mkdir -p $N/.claude/projects/$SN/memory
 rsync -a $B/memory/$SO/ $N/.claude/projects/$SN/memory/
 rsync -a $B/skills/on/ $N/.claude/skills/; [[ -d $B/skills/off ]] && rsync -a $B/skills/off/ $N/.claude/skills-off/
 cp $B/setup/CLAUDE.md $N/.claude/CLAUDE.md; rsync -a $B/setup/hooks/ $N/.claude/hooks/
 echo "$N" > $N/.claude/projects/$SN/memory/.project-path
+(cd $KIT && $EN ./install.sh >/dev/null 2>&1)                 # установщик - после памяти
+chk "примеры шаблона не примешались к восстановленной памяти" '[[ ! -e $N/.claude/projects/$SN/memory/area-example.md && ! -e $N/.claude/projects/$SN/memory/example-note.md ]]'
+o=$(cd $N && $EN memory-lint 2>&1); chk "memory-lint на восстановленной памяти чист" '[[ "$o" == *"замечаний нет"* ]]'
 chk "память восстановлена байт в байт (кроме .project-path)" 'diff -r -x .project-path $MO $N/.claude/projects/$SN/memory >/dev/null'
 chk "навыки восстановлены" 'diff -r $H/.claude/skills $N/.claude/skills >/dev/null'
 chk "правила guard-bash восстановлены" 'cmp -s $H/.claude/hooks/guard-rules.json $N/.claude/hooks/guard-rules.json'
@@ -355,5 +363,116 @@ import json,sys; p=sys.argv[1]; s=json.load(open(p)); s["rules"].append({"why":"
 PY
 inp "rg --pre zzforbid x ." | python3 $G 2>/dev/null
 chk "rg (--pre запускает программу) не идёт мимо правил" '[[ $? -eq 2 ]]'
+
+echo "== 13. аудит на свежем клоне: корень git, guard по командам, чтение, журнал, MEM_DIR, пропавшая память, настройки проекта, status, /имя"
+H=$W/h16; mkdir -p $H/repo/sub; E=$(env_for $H)
+git -C $H/repo init -q -b main; git -C $H/repo -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+git -C $H/repo worktree add -q $H/wt -b wt 2>/dev/null
+(cd $KIT && $E ./install.sh --project $H/repo/sub > $W/inst16.txt 2>&1)
+SR=$(echo $H/repo | sed 's/[^A-Za-z0-9]/-/g'); M=$H/.claude/projects/$SR/memory
+chk "--project на подкаталог git: память по корню репозитория (как у Claude Code)" '[[ -f $M/MEMORY.md && ! -e $H/.claude/projects/${SR}-sub ]]'
+chk "установщик говорит, что память ставится для корня" 'grep -q "по корню репозитория" $W/inst16.txt'
+chk "хук и правила проекта - в подкаталоге" '[[ -f $H/repo/sub/.claude/hooks/guard-rules.json && ! -e $H/repo/.claude ]]'
+printf -- '---\nname: wombat-note\ndescription: wombat\n---\nwombat\n' > $M/wombat-note.md
+o1=$(cd $H/repo/sub && $E memory-find wombat 2>&1); o2=$(cd $H/repo && $E memory-find wombat 2>&1); o3=$(cd $H/wt && $E memory-find wombat 2>&1)
+chk "из подкаталога, корня и worktree команды берут одну память" '[[ "$o1" == *wombat-note* && "$o2" == *wombat-note* && "$o3" == *wombat-note* ]]'
+oh=$(echo '{"prompt":"wombat crash","session_id":"s16'$$$RANDOM'","cwd":"'$H/repo/sub'"}' | $E memory-find-hook)
+chk "хук подсказок из подкаталога находит память корня" '[[ "$oh" == *wombat-note* ]]'
+r=$(cd $KIT && $E ./install.sh --project $H/repo/sub 2>&1)
+chk "повторная установка на подкаталог - изменений нет" '[[ "$r" == *"Изменений нет"* ]]'
+
+G=$H/repo/sub/.claude/hooks/guard-bash.py; R=$H/repo/sub/.claude/hooks/guard-rules.json
+while IFS= read -r c; do
+  inp "$c" | python3 $G 2>/dev/null; chk "проходит: $c" '[[ $? -eq 0 ]]'
+done <<'CMDS'
+rm -rf dist && git add . && git commit -m build && git push origin main
+rm -f old.txt; git push origin main
+rm -rf ./build && ls /
+rm -r node_modules; cd ~
+git push -f origin feature
+git push --force-with-lease origin fix-login
+git push -u origin feature-fix
+git push --follow-tags
+grep -rn "rm -rf /" src
+CMDS
+while IFS= read -r c; do
+  inp "$c" | python3 $G 2>/dev/null; chk "блок: $c" '[[ $? -eq 2 ]]'
+done <<'CMDS'
+git push --force
+git push -f
+git push -f origin
+git push -f origin HEAD
+git push -f # потом разберусь
+bash -c 'git push -f'
+cd repo && git push -f origin main
+(cd /tmp && rm -rf ~)
+x=$(rm -rf /)
+make clean; rm -rf / ; echo done
+CMDS
+cp $R $R.orig
+setr() { python3 -c 'import json,sys; p=sys.argv[1]; s=json.load(open(p)); exec(sys.argv[2]); json.dump(s,open(p,"w"))' $R "$1"; }
+setr 's["rules"].append({"why":"секреты","also_reads":True,"all":["\\.env\\b"]}); s["rules"].append({"why":"без флага","all":["zzplain"]})'
+inp "cat .env" | python3 $G 2>/dev/null; r1=$?; inp "head -5 .env" | python3 $G 2>/dev/null; r2=$?; inp "grep -r PASSWORD .env" | python3 $G 2>/dev/null; r3=$?
+chk "правило с also_reads ловит cat, head, grep" '[[ $r1 -eq 2 && $r2 -eq 2 && $r3 -eq 2 ]]'
+inp "cat zzplain" | python3 $G 2>/dev/null; r1=$?; inp "less zzplain" | python3 $G 2>/dev/null; r2=$?
+chk "правило без also_reads: чтение проходит, остальное - блок" '[[ $r1 -eq 0 && $r2 -eq 2 ]]'
+cp $R.orig $R; setr 's["rules"][0]["per_command"]="yes"'; inp "ls" | python3 $G 2>/dev/null
+chk "per_command строкой - блок" '[[ $? -eq 2 ]]'; cp $R.orig $R
+
+inp "mysql -h prod-db.example -pS3cretZZ -e 'update t set x=1' # owner-ok: тест" | env -i HOME=$H PATH=/usr/bin:/bin python3 $G 2>/dev/null
+L=$H/.cache/agent-memory-kit/guard-bash.log
+chk "журнал хука - в ~/.cache, права 600" '[[ -f $L && "$(stat -c %a $L 2>/dev/null || stat -f %Lp $L)" == 600 ]] && grep -q OWNER-OK $L'
+chk "журнала нет в дереве проекта (и в его git status)" '[[ -z "$(find $H/repo -name "*.log" -not -path "*/.git/*")" ]] && ! git -C $H/repo status --short --untracked-files=all | grep -q "\.log"'
+chk "в наборе нет закоммиченных журналов" '[[ -z "$(ls $KIT/hooks/*.log 2>/dev/null)" ]] || grep -qx "\*.log" $KIT/.gitignore'
+touch $H/repo/sub/.claude/hooks/guard-bash.log; r=$(cd $KIT && $E ./install.sh --project $H/repo/sub 2>&1)
+chk "установщик предупреждает о старом журнале рядом с хуком" '[[ "$r" == *"старый журнал"* ]]'
+
+o=$(cd $H/repo && $E MEM_DIR=$W/net-takogo memory-find wombat 2>&1); r1=$?
+o2=$(cd $H/repo && $E MEM_DIR=$W/net-takogo memory-stale 2>&1); r2=$?
+o3=$(cd $H/repo && $E MEM_DIR=$W/net-takogo memory-find --selftest 2>&1); r3=$?
+o4=$(cd $H/repo && $E MEM_DIR=$W/net-takogo memory-lint 2>&1); r4=$?
+chk "неверный MEM_DIR: поиск, сверка, selftest и lint отказывают" '[[ $r1 -ne 0 && $r2 -ne 0 && $r3 -ne 0 && $r4 -ne 0 && "$o$o2$o3" != *"ничего не найдено"* && "$o3" != *OK* && "$o2" == *"нет MEMORY.md"* ]]'
+oh=$(echo '{"prompt":"wombat crash","session_id":"s16b'$$$RANDOM'","cwd":"'$H/repo'"}' | $E MEM_DIR=$W/net-takogo memory-find-hook 2>&1); rh=$?
+chk "неверный MEM_DIR: хук подсказок молчит и не мешает" '[[ $rh -eq 0 && -z "$oh" ]]'
+
+printf -- '---\nname: live-note\ndescription: kangaroo живая\n---\nkangaroo. В тексте пример поля:\n  status: archive\n' > $M/live-note.md
+printf -- '---\nname: arch-note\ndescription: kangaroo архив\nmetadata:\n  status: "archive"\n---\nkangaroo\n' > $M/arch-note.md
+o=$(cd $H/repo && $E memory-find kangaroo 2>&1)
+l=$(grep "^live-note" <<<"$o"); chk "memory-find: status в тексте заметки - не статус" '[[ -n "$l" && "$l" != *archive\]* ]]'
+chk "memory-find: status в кавычках понят" '[[ "$(grep "^arch-note" <<<"$o")" == *" archive]"* ]]'
+
+H=$W/h17; mkdir -p $H/p; E=$(env_for $H); B=$H/agent-brain
+(cd $KIT && $E ./install.sh >/dev/null 2>&1 && $E ./install.sh --project $H/p >/dev/null 2>&1)
+MH=$H/.claude/projects/$(echo $H | sed 's/[^A-Za-z0-9]/-/g')/memory; SP=$(echo $H/p | sed 's/[^A-Za-z0-9]/-/g'); MP=$H/.claude/projects/$SP/memory
+echo '{"rules":[{"why":"моё правило","all":["my-prod-zz"]}]}' > $H/p/.claude/hooks/guard-rules.json
+echo "старый журнал" > $H/p/.claude/hooks/guard-bash.log
+$E memory-sync --no-push; rc=$?
+chk "настройки проекта в копии: правила, хук, CLAUDE.md, hooks из settings.local" '[[ $rc -eq 0 ]] && git -C $B grep -q my-prod-zz HEAD -- setup/projects/$SP/hooks/guard-rules.json && [[ -n "$(git -C $B ls-files setup/projects/$SP/CLAUDE.md setup/projects/$SP/hooks/guard-bash.py)" ]] && grep -q guard-bash $B/setup/projects/$SP/settings.local.hooks.json'
+chk "журнал хука проекта в копию не идёт" '[[ -z "$(git -C $B ls-files | grep "\.log$")" ]]'
+N=$W/h17r; mkdir -p $N/p/.claude; rsync -a --exclude='settings.local*' $B/setup/projects/$SP/ $N/p/.claude/
+chk "правила проекта восстанавливаются из копии" 'cmp -s $H/p/.claude/hooks/guard-rules.json $N/p/.claude/hooks/guard-rules.json'
+mv $MP/MEMORY.md $W/MEMORY.md.p17
+printf -- '---\nname: after\ndescription: a\n---\nпосле пропажи\n' > $MH/after-note.md
+$E memory-sync --no-push 2>/dev/null; rc=$?
+chk "пропал MEMORY.md проекта из списка: код 1 и ошибка в журнале" '[[ $rc -ne 0 ]] && grep -q "ОШИБКА: нет памяти" $H/.cache/agent-memory-kit/memory-sync.log'
+chk "копия пропавшей памяти и настроек проекта не удалена" '[[ -n "$(git -C $B ls-tree -r --name-only HEAD memory/$SP/MEMORY.md)" && -n "$(git -C $B ls-tree -r --name-only HEAD setup/projects/$SP/hooks/guard-rules.json)" ]]'
+chk "остальное при этом собрано" '[[ -n "$(git -C $B ls-tree -r --name-only HEAD | grep after-note)" ]]'
+P=$H/.config/agent-memory-kit/projects; grep -vxF "$MP" $P > $P.new; mv $P.new $P
+$E memory-sync --no-push; rc=$?
+chk "строка проекта убрана из списка: код 0, копия проекта ушла" '[[ $rc -eq 0 && -z "$(git -C $B ls-tree -r --name-only HEAD | grep -- "$SP/")" ]]'
+
+mkdir -p $H/.claude/skills/slashed $H/.claude/skills/unslashed $H/.claude/skills-off $H/.claude/projects/w; D=$(date +%F)
+for s in slashed unslashed; do printf -- '---\nname: %s\ndescription: x\n---\n' $s > $H/.claude/skills/$s/SKILL.md; done
+python3 - $H "$D" "$(date -d '-20 days' +%F 2>/dev/null || date -v-20d +%F)" <<'PY'
+import json, sys
+H, d, old = sys.argv[1:4]
+json.dump({"seen": {"slashed": old, "unslashed": old}}, open(H + "/.claude/skills-off/skills-rotate.json", "w"))
+row = {"type": "user", "timestamp": d + "T10:00:00Z",
+       "message": {"role": "user", "content": "<command-name>/slashed</command-name>\n            <command-message>slashed</command-message>\n            <command-args></command-args>"}}
+open(H + "/.claude/projects/w/s.jsonl", "w").write(json.dumps(row) + "\n")
+PY
+o=$($E skills-rotate)
+chk "skills-rotate: навык, вызванный человеком через /имя, засчитан" '[[ "$o" == *"slashed $D"* ]]'
+chk "skills-rotate: навык без вызовов при этом уходит" '[[ "$o" == *"убрать (1): unslashed"* ]]'
 
 echo; echo "ИТОГ: прошло $pass, не прошло $fail"
