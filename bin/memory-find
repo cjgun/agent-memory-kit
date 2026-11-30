@@ -152,8 +152,23 @@ def expand(words):
     return out
 
 
+ENDINGS = sorted("ами ями ого его ому ему ыми ими ов ев ам ям ах ях ом ем ой ей ый ий ая яя ое ее "
+                 "ые ие ых их ую юю а я ы и у ю е о ь й".split(), key=len, reverse=True)
+
+
+def stem(w):
+    """Русское слово без окончания: «модемы» находит «модем», «Лесная» - «Лесной».
+    Грубо и только с конца слова; основа короче 4 букв не режется."""
+    if not re.search(r"[а-яё]$", w, re.I):
+        return w
+    for e in ENDINGS:
+        if w.lower().endswith(e) and len(w) - len(e) >= 4:
+            return w[:len(w) - len(e)]
+    return w
+
+
 def patterns(words):
-    return [re.compile(r"(?<!\w)" + re.escape(w), re.I) for w in expand(words)]
+    return [re.compile(r"(?<!\w)" + re.escape(stem(w)), re.I) for w in expand(words)]
 
 
 def open_items(pats):

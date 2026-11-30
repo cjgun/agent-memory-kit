@@ -140,7 +140,9 @@ else
   log "нет $PROJECTS: память не собирается (запустите install.sh)"
 fi
 LINKS=(); [[ "${SYNC_COPY_LINKS:-0}" == 1 ]] && LINKS=(--copy-links)
-mirror "$HOME/.claude/skills"     "$BRAIN/skills/on"  ${LINKS[@]+"${LINKS[@]}"}
+# skills/synced - навыки учётной записи, их Claude Code скачивает сам: в копию не идут
+mirror "$HOME/.claude/skills"     "$BRAIN/skills/on"  --exclude=/synced/ ${LINKS[@]+"${LINKS[@]}"}
+rm -rf -- "$BRAIN/skills/on/synced"
 mirror "$HOME/.claude/skills-off" "$BRAIN/skills/off" ${LINKS[@]+"${LINKS[@]}"}
 one_file "$HOME/.claude/CLAUDE.md" "$BRAIN/setup/CLAUDE.md"
 settings_copy "$HOME/.claude/settings.json" "$BRAIN/setup" settings

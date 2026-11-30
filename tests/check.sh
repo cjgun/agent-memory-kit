@@ -475,4 +475,24 @@ o=$($E skills-rotate)
 chk "skills-rotate: навык, вызванный человеком через /имя, засчитан" '[[ "$o" == *"slashed $D"* ]]'
 chk "skills-rotate: навык без вызовов при этом уходит" '[[ "$o" == *"убрать (1): unslashed"* ]]'
 
+echo "== 14. живой прогон: словоформы в поиске, навыки учётной записи (skills/synced) не идут в копию"
+H=$W/h18; mkdir -p $H; E=$(env_for $H); B=$H/agent-brain
+(cd $KIT && $E ./install.sh >/dev/null 2>&1)
+M=$H/.claude/projects/$(echo $H | sed 's/[^A-Za-z0-9]/-/g')/memory
+printf -- '---\nname: kanal-note\ndescription: резервный канал склада на Лесной - модем в серверной\n---\nмодем стоит в серверной\n' > $M/kanal-note.md
+o1=$(cd $H && $E memory-find модемы 2>&1); o2=$(cd $H && $E memory-find Лесная 2>&1); o3=$(cd $H && $E memory-find серверную 2>&1)
+chk "memory-find: «модемы» находит «модем», «Лесная» - «Лесной», «серверную» - «серверной»" '[[ "$o1" == *kanal-note* && "$o2" == *kanal-note* && "$o3" == *kanal-note* ]]'
+o=$(cd $H && $E memory-find мода 2>&1)
+chk "memory-find: короткое слово не режется («мода» не находит «модем»)" '[[ "$o" != *kanal-note* ]]'
+oh=$(echo '{"prompt":"какие модемы стоят","session_id":"s18'$$$RANDOM'","cwd":"'$H'"}' | $E memory-find-hook)
+chk "хук подсказок находит заметку по другой форме слова" '[[ "$oh" == *kanal-note* ]]'
+mkdir -p $H/.claude/skills/synced/acc1/pdf $H/.claude/skills/mine
+echo '{}' > $H/.claude/skills/synced/acc1/manifest.json; echo "чужой навык" > $H/.claude/skills/synced/acc1/pdf/SKILL.md
+printf -- '---\nname: mine\ndescription: x\n---\n' > $H/.claude/skills/mine/SKILL.md
+$E memory-sync --no-push; rc=$?
+chk "memory-sync: skills/synced в копию не идёт, свой навык идёт" '[[ $rc -eq 0 && -z "$(git -C $B ls-files skills/on/synced)" && -n "$(git -C $B ls-files skills/on/mine/SKILL.md)" ]]'
+mkdir -p $B/skills/on/synced/old; echo x > $B/skills/on/synced/old/f; git -C $B add -A >/dev/null 2>&1; git -C $B -c user.name=t -c user.email=t@t commit -q -m old
+$E memory-sync --no-push; rc=$?
+chk "memory-sync: попавший раньше skills/synced из копии убирается" '[[ $rc -eq 0 && ! -e $B/skills/on/synced && -z "$(git -C $B ls-tree -r --name-only HEAD skills/on/synced)" ]]'
+
 echo; echo "ИТОГ: прошло $pass, не прошло $fail"
