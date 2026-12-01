@@ -213,6 +213,9 @@ chk "Glob по каталогу навыка засчитан" '[[ "$o" == *"glo
 chk "путь навыка в echo не засчитан, навык уходит" '[[ "$o" != *"echoed $(date +%F)"* && "$o" == *"убрать (1): echoed"* ]]'
 
 echo "== 9. обновление с первой версии 24d2cbd"
+# Раздел ставит первую версию набора, а её memory-sync звал «rsync --mkpath». На Ubuntu (GNU rsync)
+# это есть, на openrsync и старом rsync 3.2.3 - нет: там раздел упадёт на одной проверке, и это
+# ограничение rsync, а не набора. Нужен GNU rsync.
 H=$W/h10; mkdir -p $H/proj $W/v1; E=$(env_for $H)
 git -C $KIT cat-file -e "24d2cbd^{commit}" 2>/dev/null || bad "нет истории git (24d2cbd) - раздел 9 не проверяет, запускайте из клона"
 git -C $KIT archive 24d2cbd | tar -x -C $W/v1
@@ -557,5 +560,43 @@ mv $W/mc.keep $H/.local/bin/memkit_common.py
 echo "== 17. обещания в README: только Linux"
 chk "README и README.en не обещают macOS/Darwin/launchd/brew" '! grep -qiE "macos|darwin|launchd|homebrew|brew install" "$KIT/README.md" "$KIT/README.en.md"'
 chk "README называет Linux требованием" 'grep -q "Нужны: Linux" "$KIT/README.md" && grep -q "Requirements: Linux" "$KIT/README.en.md"'
+echo "== 18. autoMemoryDirectory и документированные переменные каталога"
+H=$W/h22; mkdir -p $H/p $H/.claude; E=$(env_for $H)
+printf '{"autoMemoryDirectory": "~/custom-mem"}\n' > $H/.claude/settings.json
+(cd $KIT && $E ./install.sh --project $H/p > $W/inst18.txt 2>&1); rc=$?
+chk "install: память поставлена по autoMemoryDirectory, не по слагу" '[[ $rc -eq 0 && -f $H/custom-mem/MEMORY.md && ! -e $H/.claude/projects/$(echo $H/p | sed "s/[^A-Za-z0-9]/-/g")/memory/MEMORY.md ]]'
+chk "install: сказал, откуда взят каталог" 'grep -q "настройка autoMemoryDirectory" $W/inst18.txt'
+chk "install: каталог попал в список для memory-sync" 'grep -qxF "$H/custom-mem" $H/.config/agent-memory-kit/projects'
+o=$(cd $H/p && $E memory-lint --compat 2>&1)
+chk "--compat: источник - настройка" '[[ "$o" == *"источник: настройка autoMemoryDirectory"* ]]'
+o=$(cd $H/p && $E memory-find --selftest 2>&1)
+chk "memory-find работает по каталогу из настройки" '[[ "$o" == *OK* ]]'
+# local старше project
+printf '{"autoMemoryDirectory": "~/from-project"}\n' > $H/p/.claude/settings.json
+printf '{"autoMemoryDirectory": "~/from-local"}\n' > $H/p/.claude/settings.local.json
+(cd $KIT && $E ./install.sh --project $H/p >/dev/null 2>&1)
+chk "настройка проекта local старше project" '[[ -f $H/from-local/MEMORY.md && ! -e $H/from-project ]]'
+# относительный путь не берётся (Claude Code такое не примет)
+H=$W/h23; mkdir -p $H/p $H/.claude; E=$(env_for $H)
+printf '{"autoMemoryDirectory": "mem/relative"}\n' > $H/.claude/settings.json
+o=$(cd $KIT && $E ./install.sh --project $H/p 2>&1)
+chk "относительный autoMemoryDirectory не взят, память по слагу" '[[ -f $H/.claude/projects/$(echo $H/p | sed "s/[^A-Za-z0-9]/-/g")/memory/MEMORY.md ]]'
+chk "и об этом сказано" 'grep -q "не абсолютный" <<<"$o"'
+# документированные переменные
+H=$W/h24; mkdir -p $H/p $H/.claude; E=$(env_for $H)
+(cd $KIT && env -i HOME=$H PATH=$H/.local/bin:/usr/bin:/bin CLAUDE_CONFIG_DIR=$H/altconfig ./install.sh --project $H/p >/dev/null 2>&1)
+chk "CLAUDE_CONFIG_DIR: каталог проекта взят из другой базы" '[[ -f $H/altconfig/projects/$(echo $H/p | sed "s/[^A-Za-z0-9]/-/g")/memory/MEMORY.md ]]'
+H=$W/h25; mkdir -p $H/p; E=$(env_for $H)
+(cd $KIT && env -i HOME=$H PATH=$H/.local/bin:/usr/bin:/bin CLAUDE_CODE_PROJECT_DIR_NAME=shop ./install.sh --project $H/p >/dev/null 2>&1)
+chk "CLAUDE_CODE_PROJECT_DIR_NAME: имя каталога проекта задано переменной" '[[ -f $H/.claude/projects/shop/memory/MEMORY.md ]]'
+# MEM_DIR старше настройки, autoMemoryEnabled=false предупреждает
+H=$W/h26; mkdir -p $H/p $H/.claude $H/manual; E=$(env_for $H)
+printf '{"autoMemoryDirectory": "~/custom-mem", "autoMemoryEnabled": false}\n' > $H/.claude/settings.json
+(cd $KIT && $E ./install.sh --project $H/p >/dev/null 2>&1)
+printf -- '---\nname: m\ndescription: d\n---\ntext\n' > $H/manual/MEMORY.md
+o=$(cd $H/p && env -i HOME=$H PATH=$H/.local/bin:/usr/bin:/bin MEM_DIR=$H/manual memory-lint --compat 2>&1)
+chk "--compat: MEM_DIR старше настройки" '[[ "$o" == *"источник: MEM_DIR"* ]]'
+chk "--compat: autoMemoryEnabled=false назван вслух" '[[ "$o" == *"autoMemoryEnabled=false"* ]]'
+chk "--compat: сказано, что по документации, а что по коду" '[[ "$o" == *"по документации Claude Code"* && "$o" == *"может измениться"* ]]'
 
 echo; echo "ИТОГ: прошло $pass, не прошло $fail"

@@ -17,7 +17,7 @@ code comments. The search handles both Russian and English word endings.
 ## How the memory is laid out
 
 ```
-~/.claude/projects/<project>/memory/
+~/.claude/projects/<project>/memory/       # or the directory from autoMemoryDirectory
   MEMORY.md            rules (always in context) + one line per area + one line per open list
   area-<topic>.md      area index: one line per note, opened before working in the topic
   open-<topic>.md      started and unfinished work in the area, one line per task
@@ -117,7 +117,8 @@ On a new machine (or after losing `~/.claude`):
 ```bash
 git clone ssh://backup-host/srv/agent-brain ~/agent-brain    # or a copy that is already there
 B=~/agent-brain; ls $B/memory                                 # memory directories by project slug
-mkdir -p ~/.claude/projects/<slug>/memory                     # memory first, installer second:
+mkdir -p ~/.claude/projects/<slug>/memory                     # or the autoMemoryDirectory path;
+                                                              # memory first, installer second:
 rsync -a $B/memory/<slug>/ ~/.claude/projects/<slug>/memory/  # for every project
 rsync -a $B/skills/on/ ~/.claude/skills/; rsync -a $B/skills/off/ ~/.claude/skills-off/
 cp $B/setup/CLAUDE.md ~/.claude/CLAUDE.md                     # if the block is your own, not the template
@@ -144,46 +145,89 @@ compare with the original.
 
 ## Compatibility with Claude Code
 
-The memory directory, the project directory name (slug), the git root rule and hook behaviour are
-Claude Code internals, not a promised interface. The kit was checked on versions 2.1.332 and 2.1.333.
+The memory directory is chosen, in order of precedence, by `MEM_DIR` (environment, for the commands),
+by the documented `autoMemoryDirectory` setting, by the documented `CLAUDE_CONFIG_DIR` and
+`CLAUDE_CODE_PROJECT_DIR_NAME` variables, and only then by the project directory name rule (slug).
+The slug rule is documented for session logs, which is why it is a fallback: if Claude Code changes it,
+memory is still found through the setting.
+
+Not promised by the documentation, held up by reading the code: the session log format (used by
+`skills-rotate` and the name check), the `name`/`description` fields of a note header, the git root for
+memory (two documentation pages disagree), and background memory consolidation. Details are in
+"What Claude Code does with memory on its own". The kit was checked on versions 2.1.332 and 2.1.333.
 After updating Claude Code:
 
 ```bash
-memory-lint --compat      # version, and: are session directories named the way the kit computes?
+memory-lint --compat      # version, where the memory directory came from, name-rule check, trap settings
 memory-find --selftest
 ```
 
-`--compat` takes the directories in `~/.claude/projects`, reads from a session log where the session
+`--compat` first says where the memory directory came from and whether settings get in the way
+(`autoMemoryEnabled=false`, `permissions.blockReadsOutsideWorkingDirectories` with a repository-supplied
+setting, broken JSON in a settings file); it then takes the directories in `~/.claude/projects`, reads from a session log where the session
 started, and compares the directory name with its own calculation. If none match, the exit code is 1
 with the line «ПРАВИЛО ИМЁН НЕ СХОДИТСЯ» (the naming rule does not match); the "no memory" refusal of
 any command gives the same hint. The installer shows this check at the end.
 
 ## What Claude Code does with memory on its own
 
-Checked on Claude Code 2.1.332: with live sessions and by reading its code. Not all of it is documented.
+This section is split on purpose: **documented** behaviour and behaviour taken from the **code**, which may
+change in any release. Both parts were checked with live sessions on 2.1.332-2.1.333, but neither comes with
+a promise of stability: Claude Code's documentation makes no such promise anywhere.
 
-- **Conversation compaction.** After `/compact` and automatic compaction, CLAUDE.md, `~/.claude/rules/*.md`
-  and `MEMORY.md` are re-read from disk; what was only said in the conversation survives only in the summary.
-  The `precompact-hint.sh` hook (installed by the installer, PreCompact event) adds its own instructions
-  to the summary: what must be kept. Its text is an example, replace it with yours; the installer does not overwrite it.
-- **Rules can live outside `MEMORY.md`.** Files in `~/.claude/rules/*.md` are loaded at the start of every
-  session in any directory, after compaction and in subagents, and they do not have the 25 KB and
-  200 line limit that `MEMORY.md` has. With many rules, move the rules section there and keep `MEMORY.md` as an index.
+### Documented by Claude Code
+
+- **Memory directory** - `~/.claude/projects/<project>/memory/`, `MEMORY.md` is loaded at session start.
+  The limit for `MEMORY.md` is 200 lines or 25 KB; other notes are read on demand. All subdirectories of one
+  git repository share a single memory directory.
+- **`autoMemoryDirectory`** - a documented setting that puts memory in a directory of your choice. It is read
+  from any scope (`~/.claude/settings.json`, `.claude/settings.json`, `.claude/settings.local.json`, policy);
+  the value must be an absolute path or start with `~/`. The kit commands read it (`memory-lint --compat`
+  shows where the directory came from), and the directory-name rule became a fallback rather than the only way.
+- **`CLAUDE_CONFIG_DIR`** and **`CLAUDE_CODE_PROJECT_DIR_NAME`** - documented variables for the projects base
+  directory and the project directory name. The kit reads them too.
+- **`autoMemoryEnabled`** and `CLAUDE_CODE_DISABLE_AUTO_MEMORY` switch auto memory off. When it is off the kit
+  says so plainly: notes would land in files nobody loads.
+- **Rules** in `~/.claude/rules/*.md` load at the start of every session, in any directory, after compaction and
+  in subagents, and they do not have the 25 KB / 200 line limit of `MEMORY.md`. With many rules, move the rules
+  section there and keep `MEMORY.md` as an index.
+- **Hooks**: `PreCompact` (manual and automatic compaction, exit code 2 blocks), `UserPromptSubmit`, `PreToolUse`
+  with code 2; the `"onFailure": "block"` field is documented since 2.1.295. The kit installs all three.
+  After `/compact`, CLAUDE.md, `~/.claude/rules/*.md` and `MEMORY.md` are re-read from disk, while anything said
+  only in the conversation survives only in the summary - that is why `precompact-hint.sh` adds its own
+  instructions to the summary (its text is an example, replace it; the installer does not overwrite it).
+- **Trust in repository settings.** `autoMemoryDirectory` coming from project settings is honoured under the same
+  workspace trust rule as hooks, and with `permissions.blockReadsOutsideWorkingDirectories` enabled a directory
+  chosen by repository settings is neither read nor written. `memory-lint --compat` warns about this.
+
+### Taken from the code: may change
+
+Here the kit relies on reading the code plus live sessions, not on a document. A Claude Code update can change
+this - after an update run `memory-lint --compat` and one live session.
+
+- **Session log format** (`.jsonl` in the project directory). The documentation calls the format internal and
+  subject to change between versions. `skills-rotate` (was a skill ever invoked) and the name-rule check in
+  `--compat` rely on it.
+- **Project directory name rule**: everything except letters and digits becomes a hyphen, names longer than
+  200 characters are truncated with a hash. Documented for session logs, not stated separately for memory;
+  it is now the fallback when `autoMemoryDirectory` and `CLAUDE_CODE_PROJECT_DIR_NAME` are unset.
 - **Note header.** When the agent writes a note through Write or Edit, Claude Code edits its header itself:
-  puts `description` in quotes, moves `type` under `metadata`, adds `node_type`, `originSessionId`,
-  `modified`. The kit commands read this.
-- **Background consolidation (auto-dream).** The code contains a background agent that once a day re-reads
-  past sessions and rewrites the memory: `MEMORY.md` becomes index lines only
-  (`- [Title](file.md) - note`), content is moved out of the index, outdated things are deleted (it is
-  allowed to delete `.md` files in the memory directory). It is switched on by the Anthropic server
-  (a flag in `~/.claude.json`, `cachedGrowthBookFeatures.tengu_onyx_plover`); the setting
-  `"autoDreamEnabled": false` in `~/.claude/settings.json` forbids it. Rules written directly in
-  `MEMORY.md` fall under that cleanup - either switch it off with the setting or keep the rules in
-  `~/.claude/rules/`. A sign that the agent has already run: a `.consolidate-lock` file in the memory
-  directory. The git copy (`memory-sync`) is the way to roll back.
+  quotes `description`, moves `type` under `metadata`, adds `node_type`, `originSessionId`, `modified`.
+  Only `type` and `modified` are documented; `name` and `description` are the kit's own fields, described by
+  the code rather than by the documentation.
+- **Git root for memory.** Two documentation pages disagree: one says the repository root, the other the working
+  directory. The kit takes the repository root (the main one for worktrees), verified live.
+- **Background consolidation (auto-dream).** The code contains a background agent that once a day re-reads past
+  sessions and rewrites the memory: `MEMORY.md` becomes index lines only (`- [Title](file.md) - note`), content
+  moves out of the index, outdated things are deleted (it may delete `.md` files in the memory directory).
+  None of this is in the documentation; it is switched on by the Anthropic server (a flag in `~/.claude.json`,
+  `cachedGrowthBookFeatures.tengu_onyx_plover`), and `"autoDreamEnabled": false` in `~/.claude/settings.json`
+  forbids it. Rules written directly in `MEMORY.md` fall under that cleanup - either switch it off or keep the
+  rules in `~/.claude/rules/`. A sign that it already ran: a `.consolidate-lock` file in the memory directory.
+  The git copy (`memory-sync`) is the way to roll back.
 - **Note selection and writing after a turn.** The same code selects up to five notes per turn by the
-  `description` field and writes notes in the background after a turn; both are switched on by the
-  server. Hence the kit's requirement: every note has a meaningful `description` (`memory-lint` checks it).
+  `description` field and writes notes in the background after a turn; both are switched on by the server. Hence
+  the kit's requirement: every note has a meaningful `description` (`memory-lint` checks it).
 - **The scratchpad directory.** Claude Code does not load CLAUDE.md and `rules` from a session's temporary
   directory (`.../scratchpad/...`). When trying the kit in a separate HOME, use an ordinary directory.
 

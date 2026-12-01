@@ -71,15 +71,19 @@ print(git_root(sys.argv[1]) or sys.argv[1])
 PY
 )"
 [[ -n "$MEMROOT" ]] || { echo "не определён корень проекта" >&2; exit 1; }
-SLUG="$(python3 - "$MEMROOT" "$HERE/bin" <<'PY'
+# Каталог памяти: MEM_DIR (окружение), затем документированная настройка autoMemoryDirectory,
+# затем правило имени каталога (слаг). Что именно сработало - печатаем ниже: человек должен видеть,
+# по документу живёт память или по правилу, которое может измениться.
+PLAN="$(python3 - "$MEMROOT" "$HERE/bin" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[2])
-from memkit_common import slug
-print(slug(sys.argv[1]))
+from memkit_common import memory_dir_plan
+p = memory_dir_plan(sys.argv[1])
+print("\t".join([p["dir"], p["source"], p["file"] or "", (p["note"] or "").replace("\t", " ")]))
 PY
 )"
-[[ -n "$SLUG" ]] || { echo "не вычислен слаг проекта" >&2; exit 1; }
-MEM="$CL/projects/$SLUG/memory"
+IFS=$'\t' read -r MEM MEMSOURCE MEMFILE MEMNOTE <<<"$PLAN"
+[[ -n "$MEM" ]] || { echo "не вычислен каталог памяти проекта" >&2; exit 1; }
 CFG_DIR="$HOME/.config/agent-memory-kit"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 CHANGED=()
@@ -87,6 +91,15 @@ CHANGED=()
 say() { printf '  %s\n' "$*"; }
 run() { if [[ $DRY -eq 1 ]]; then say "[проба] $*"; else "$@"; fi; }
 mark() { CHANGED+=("$1"); }
+
+# Откуда взят каталог памяти - до первой записи: человек должен видеть, по документу живёт память
+# (autoMemoryDirectory, CLAUDE_CONFIG_DIR) или по правилу имени каталога, которое может измениться.
+case "$MEMSOURCE" in
+  MEM_DIR)             say "каталог памяти: MEM_DIR из окружения" ;;
+  autoMemoryDirectory) say "каталог памяти: настройка autoMemoryDirectory ($MEMFILE)" ;;
+  *)                   say "каталог памяти: по правилу имени каталога проекта (слаг)" ;;
+esac
+[[ -n "$MEMNOTE" ]] && say "  внимание: $MEMNOTE"
 # add_line СТРОКА ФАЙЛ: дописать строкой, даже если в конце файла нет перевода строки
 add_line() { [[ -s "$2" && -n "$(tail -c1 "$2")" ]] && echo >>"$2"; printf '%s\n' "$1" >>"$2"; }
 
