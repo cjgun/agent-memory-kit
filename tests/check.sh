@@ -429,7 +429,7 @@ chk "per_command строкой - блок" '[[ $? -eq 2 ]]'; cp $R.orig $R
 
 inp "mysql -h prod-db.example -pS3cretZZ -e 'update t set x=1' # owner-ok: тест" | env -i HOME=$H PATH=/usr/bin:/bin python3 $G 2>/dev/null
 L=$H/.cache/agent-memory-kit/guard-bash.log
-chk "журнал хука - в ~/.cache, права 600" '[[ -f $L && "$(stat -c %a $L 2>/dev/null || stat -f %Lp $L)" == 600 ]] && grep -q OWNER-OK $L'
+chk "журнал хука - в ~/.cache, права 600" '[[ -f $L && "$(stat -c %a $L)" == 600 ]] && grep -q OWNER-OK $L'
 chk "журнала нет в дереве проекта (и в его git status)" '[[ -z "$(find $H/repo -name "*.log" -not -path "*/.git/*")" ]] && ! git -C $H/repo status --short --untracked-files=all | grep -q "\.log"'
 chk "в наборе нет закоммиченных журналов" '[[ -z "$(ls $KIT/hooks/*.log 2>/dev/null)" ]] || grep -qx "\*.log" $KIT/.gitignore'
 touch $H/repo/sub/.claude/hooks/guard-bash.log; r=$(cd $KIT && $E ./install.sh --project $H/repo/sub 2>&1)
@@ -471,7 +471,7 @@ chk "строка проекта убрана из списка: код 0, ко�
 
 mkdir -p $H/.claude/skills/slashed $H/.claude/skills/unslashed $H/.claude/skills-off $H/.claude/projects/w; D=$(date +%F)
 for s in slashed unslashed; do printf -- '---\nname: %s\ndescription: x\n---\n' $s > $H/.claude/skills/$s/SKILL.md; done
-python3 - $H "$D" "$(date -d '-20 days' +%F 2>/dev/null || date -v-20d +%F)" <<'PY'
+python3 - $H "$D" "$(date -d '-20 days' +%F)" <<'PY'
 import json, sys
 H, d, old = sys.argv[1:4]
 json.dump({"seen": {"slashed": old, "unslashed": old}}, open(H + "/.claude/skills-off/skills-rotate.json", "w"))

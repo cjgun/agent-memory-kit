@@ -35,7 +35,7 @@ set -uo pipefail
 # Под systemd и cron PATH короткий: без этого команды набора не находятся и молча не
 # попадают в setup/bin.
 export PATH="$HOME/.local/bin:$PATH"
-now() { date '+%Y-%m-%dT%H:%M:%S%z'; }    # date -Is есть не везде (macOS)
+now() { date '+%Y-%m-%dT%H:%M:%S%z'; }    # date -Is есть не везде (минимальные образы)
 
 CFG_DIR="$HOME/.config/agent-memory-kit"
 CFG="$CFG_DIR/env"
@@ -53,7 +53,7 @@ log() { echo "$(now) $*" >>"$LOG"; }
 if command -v flock >/dev/null; then
   exec 9>"$BRAIN/.sync.lock"
   flock -w 120 9 || { log "занято другим прогоном"; exit 1; }
-else                                         # macOS: flock из коробки нет - замок каталогом
+else                    # flock есть не везде (минимальные образы) - замок каталогом
   L="$BRAIN/.sync.lock.d"
   if ! mkdir "$L" 2>/dev/null; then
     if [[ -n "$(find "$L" -maxdepth 0 -mmin +30 2>/dev/null)" ]]; then rmdir "$L"; mkdir "$L" || exit 1
@@ -62,7 +62,7 @@ else                                         # macOS: flock из коробки 
   trap 'rmdir "$L" 2>/dev/null' EXIT
 fi
 
-# --mkpath не берём: его нет в rsync старше 3.2.3 (и в rsync macOS) - каталоги создаём сами
+# --mkpath не берём: его нет в rsync старше 3.2.3 - каталоги создаём сами
 RS=(rsync -a --delete --exclude=.git --exclude='*.bak*' --exclude='__pycache__')
 [[ -d "$BRAIN/.git" ]] || git -C "$BRAIN" init -q -b main
 for x in .sync.lock .sync.lock.d; do grep -qxF "$x" "$BRAIN/.gitignore" 2>/dev/null || echo "$x" >>"$BRAIN/.gitignore"; done
@@ -165,10 +165,12 @@ known = re.compile(
     r"|://[^/\s:@]+:[^/\s:@]{6,}@")                  # пароль в адресе: proto://user:pass@host
 # пароль или ключ в присваивании: password=..., "token": "...", api_key: ..., «пароль от базы: ...»
 # (слово-признак, до трёх слов пояснения, затем : или =)
+# Обратной кавычки в этом файле быть не должно: старый bash (3.2 и раньше) не разбирает
+# heredoc с ней внутри $(...) - скрипт падает с syntax error ещё до запуска. В регекспе - \x60.
 assign = re.compile(r"(?i)(?<![a-zа-яё])(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?"
                     r"|(?:пароль|токен|секрет|ключ|пин(?:-код)?)(?![а-яё]))"
-                    r"(?:[ \t]+[^\s:=\"'`]{1,20}){0,3}"
-                    r"[\"']?[ \t]*[:=][ \t]*[\"'`]?([^\s\"'`,;)]{8,})")
+                    r"(?:[ \t]+[^\s:=\"'\x60]{1,20}){0,3}"
+                    r"[\"']?[ \t]*[:=][ \t]*[\"'\x60]?([^\s\"'\x60,;)]{8,})")
 public = re.compile(r"(?i)sha\d+|md5|отпечат|fingerprint")   # отпечаток ключа - не секрет
 extra = os.environ.get("SECRET_RX_EXTRA")
 extra = re.compile(extra) if extra else None
