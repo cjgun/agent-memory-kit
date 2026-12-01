@@ -46,7 +46,7 @@ Claude Code сам загружает в каждую сессию файл `MEM
 
 ## Установка
 
-Нужны: Linux или macOS, Python 3.9+, git, rsync (flock - если есть). На macOS проверено только по совместимости команд, не на живой машине; таймеры - systemd (Linux), на macOS - cron или launchd.
+Нужны: Linux или macOS, Python 3.9+, git, rsync (flock - если есть). На macOS набор пока не рабочий: в GitHub Actions там не проходят 32 проверки из 189 (01.12.2026), в основном `memory-sync` и установщик; на Ubuntu проходят все; таймеры - systemd (Linux), на macOS - cron или launchd.
 
 ```bash
 git clone https://github.com/cjgun/agent-memory-kit.git
@@ -98,7 +98,7 @@ Claude Code строит имя каталога памяти из пути, з�
    Только свой отдельный репозиторий под копию: если там другая история, memory-sync откажет и
    запишет ошибку в журнал (`~/.cache/agent-memory-kit/memory-sync.log`), а не затрёт её.
 
-Проверка набора в чистом HOME: `tests/check.sh "$PWD" "$(mktemp -d)"`. Те же проверки идут в GitHub Actions на каждый push (Ubuntu; macOS - справочно).
+Проверка набора в чистом HOME: `tests/check.sh "$PWD" "$(mktemp -d)"`. Те же проверки идут в GitHub Actions на каждый push (Ubuntu 22.04 и 24.04 - обязательно; macOS - справочно, провал там прогон не валит).
 
 Общие функции команд (где Claude Code держит память проекта) лежат в `memkit_common.py` рядом с командами в `~/.local/bin`; команда без него говорит, что набор надо переустановить.
 
