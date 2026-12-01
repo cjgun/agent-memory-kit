@@ -200,6 +200,10 @@ if [[ ! -f "$SCOPE/hooks/guard-rules.json" ]]; then
   run cp "$HERE/hooks/guard-rules.json" "$SCOPE/hooks/"
   mark "$SCOPE/hooks/guard-rules.json (примеры - замените своими)"
 fi
+if [[ ! -f "$SCOPE/hooks/rules-check.json" ]]; then    # правила rules-check: свои не затирать
+  run cp "$HERE/hooks/rules-check.json" "$SCOPE/hooks/"
+  mark "$SCOPE/hooks/rules-check.json (остановка /compact без записи в память; текстовые правила - примеры, выключены)"
+fi
 # прошлые версии писали журнал рядом с хуком (в проекте - в его дереве, с текстом команд)
 if [[ -f "$SCOPE/hooks/guard-bash.log" ]]; then
   say "ВНИМАНИЕ: старый журнал $SCOPE/hooks/guard-bash.log - в нём текст команд; новый журнал -"
@@ -223,9 +227,9 @@ fi
 # hooks_edit ФАЙЛ ДЕЙСТВИЕ: add - поставить хуки набора; drop - убрать их (для ~/.claude/settings.json
 # после первой версии). Печатает, что изменено; файл меняется только при изменениях, копия рядом.
 hooks_edit() {
-  python3 - "$1" "$2" "$SCOPE/hooks/guard-bash.py" "$BIN/memory-find-hook" "$CL/hooks/guard-bash.py" "$DRY" "$STAMP" "$SCOPE/hooks/precompact-hint.sh" "$CL/hooks/precompact-hint.sh" <<'PY'
+  python3 - "$1" "$2" "$SCOPE/hooks/guard-bash.py" "$BIN/memory-find-hook" "$CL/hooks/guard-bash.py" "$DRY" "$STAMP" "$SCOPE/hooks/precompact-hint.sh" "$CL/hooks/precompact-hint.sh" "$BIN/rules-check" <<'PY'
 import json, os, shlex, shutil, sys
-path, action, guard, finder, gguard, dry, stamp, pre, gpre = sys.argv[1:10]
+path, action, guard, finder, gguard, dry, stamp, pre, gpre, rules = sys.argv[1:11]
 s = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {}
 hooks = s.setdefault("hooks", {})
 changed = []
@@ -240,8 +244,9 @@ def norm(cmd):
 
 
 if action == "drop":
-    ours = [norm("python3 " + shlex.quote(gguard)), norm(shlex.quote(finder)), ["python3", gguard], norm(shlex.quote(gpre))]
-    for event in ("PreToolUse", "UserPromptSubmit", "PreCompact"):
+    ours = [norm("python3 " + shlex.quote(gguard)), norm(shlex.quote(finder)), ["python3", gguard], norm(shlex.quote(gpre)),
+            norm(shlex.quote(rules))]
+    for event in ("PreToolUse", "UserPromptSubmit", "PreCompact", "Stop"):
         lst = hooks.get(event, [])
         n = sum(len(e.get("hooks", [])) for e in lst)
         for e in lst:
@@ -254,13 +259,19 @@ else:
     # (иначе guard-bash падает с кодом 2 и блокирует все команды Bash).
     # onFailure: block - если хук не запустился, упал или не уложился в timeout,
     # команда блокируется (по умолчанию Claude Code такую ошибку пропускает).
-    want = {
-        "PreToolUse": ("Bash", "python3 " + shlex.quote(guard), "python3 " + guard, "block"),
-        "UserPromptSubmit": (None, shlex.quote(finder), finder, None),
+    want = [
+        ("PreToolUse", "Bash", "python3 " + shlex.quote(guard), "python3 " + guard, "block"),
+        ("UserPromptSubmit", None, shlex.quote(finder), finder, None),
         # PreCompact: вывод хука - указания для сводки при сжатии разговора
-        "PreCompact": (None, shlex.quote(pre), pre, None),
-    }
-    for event, (matcher, cmd, old, onfail) in want.items():
+        ("PreCompact", None, shlex.quote(pre), pre, None),
+        # rules-check: остановка ручного /compact без записи в память и свои текстовые правила.
+        # Без onFailure: сбой этого хука работу не блокирует (это порядок, а не сторож).
+        ("PreCompact", None, shlex.quote(rules), rules, None),
+        ("PreToolUse", "Write|Edit|Bash", shlex.quote(rules), rules, None),
+        ("Stop", None, shlex.quote(rules), rules, None),
+    ]
+    for event, matcher, cmd, old, onfail in want:
+        label = event if cmd != shlex.quote(rules) else event + "(rules-check)"
         lst = hooks.setdefault(event, [])
         if old != cmd:   # запись прошлой версии без кавычек не работала - убрать
             for e in lst:
@@ -274,12 +285,12 @@ else:
                 entry = {"matcher": matcher, **entry}
             lst.append(entry)
             mine = [h]
-            changed.append(event)
+            changed.append(label)
         for h in mine:
             if onfail and h.get("onFailure") != onfail:
                 h["onFailure"] = onfail
-                if event not in changed:
-                    changed.append(event + " onFailure")
+                if label not in changed:
+                    changed.append(label + " onFailure")
 if changed and dry != "1":
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path):
@@ -298,7 +309,7 @@ if [[ "$SCOPE" != "$CL" && -f "$CL/settings.json" ]]; then
   if [[ $RMGLOBAL -eq 1 ]]; then
     dropped=$(hooks_edit "$CL/settings.json" drop)
     [[ -n "$dropped" ]] && mark "$CL/settings.json (убраны хуки набора: $dropped)"
-  elif grep -qE 'guard-bash\.py|memory-find-hook|precompact-hint' "$CL/settings.json"; then
+  elif grep -qE 'guard-bash\.py|memory-find-hook|precompact-hint|rules-check' "$CL/settings.json"; then
     say "ВНИМАНИЕ: в $CL/settings.json есть хуки набора - они действуют на все проекты"
     say "  (их ставила первая версия). Убрать: ./install.sh --project $PROJECT --remove-global-hooks"
   fi

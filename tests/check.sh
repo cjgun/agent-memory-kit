@@ -118,11 +118,13 @@ res=$(python3 - "$HS" <<'PY'
 import json, os, subprocess, sys
 H = sys.argv[1]
 s = json.load(open(H + "/.claude/settings.json"))
-pre = [h["command"] for e in s["hooks"]["PreToolUse"] for h in e["hooks"]]
+pre = [h["command"] for e in s["hooks"]["PreToolUse"] for h in e["hooks"] if "guard-bash" in h["command"]]
 out = ["pre=%d" % len(pre)]
 for ev, want in (("PreToolUse", 2), ("UserPromptSubmit", 0)):
     for e in s["hooks"][ev]:
         for h in e["hooks"]:
+            if "rules-check" in h["command"]:      # у него свой раздел проверок
+                continue
             inp = json.dumps({"tool_name": "Bash", "tool_input": {"command": "rm -rf /"}, "prompt": "x", "session_id": "h7%d" % os.getpid()})
             r = subprocess.run(["sh", "-c", h["command"]], input=inp, capture_output=True, text=True,
                                env={"HOME": H, "PATH": H + "/.local/bin:/usr/bin:/bin"})
@@ -327,7 +329,7 @@ chk "MEM_DIR=\"\$HOME/...\" первой версии раскрыт и попа
 cp $KIT/examples/settings-hooks.json $H/.claude/settings.json
 (cd $KIT && $E ./install.sh >/dev/null 2>&1)
 n=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(sum(len(e["hooks"]) for v in s["hooks"].values() for e in v))' $H/.claude/settings.json)
-chk "запись хуков из examples (с ~) не дублируется" '[[ "$n" -eq 3 ]]'
+chk "запись хуков из examples (с ~) не дублируется" '[[ "$n" -eq 6 ]]'
 (cd $KIT && $E ./install.sh --project $H/p --remove-global-hooks >/dev/null 2>&1)
 chk "--remove-global-hooks снимает и запись с ~" '[[ -f $H/.claude/settings.json ]] && ! grep -qE "guard-bash|memory-find-hook" $H/.claude/settings.json'
 
@@ -516,7 +518,7 @@ n=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(sum(1 for
 chk "PreCompact зарегистрирован в settings один раз" '[[ "$n" -eq 1 ]]'
 echo 'echo "мой текст сводки"' > $P; r=$(cd $KIT && $E ./install.sh 2>&1)
 n=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(sum(len(e["hooks"]) for e in s["hooks"].get("PreCompact",[])))' $H/.claude/settings.json)
-chk "повторная установка: свой текст хука цел, записи не двоятся" '[[ "$r" == *"Изменений нет"* && "$n" -eq 1 ]] && grep -q "мой текст" $P'
+chk "повторная установка: свой текст хука цел, записи не двоятся" '[[ "$r" == *"Изменений нет"* && "$n" -eq 2 ]] && grep -q "мой текст" $P'
 (cd $KIT && $E ./install.sh --project $H/p >/dev/null 2>&1)
 chk "--project: хук и запись PreCompact - в проекте" '[[ -x $H/p/.claude/hooks/precompact-hint.sh ]] && grep -q "precompact-hint" $H/p/.claude/settings.local.json'
 r=$(cd $KIT && $E ./install.sh --project $H/p --remove-global-hooks 2>&1)
@@ -600,5 +602,101 @@ o=$(cd $H/p && env -i HOME=$H PATH=$H/.local/bin:/usr/bin:/bin MEM_DIR=$H/manual
 chk "--compat: MEM_DIR старше настройки" '[[ "$o" == *"источник: MEM_DIR"* ]]'
 chk "--compat: autoMemoryEnabled=false назван вслух" '[[ "$o" == *"autoMemoryEnabled=false"* ]]'
 chk "--compat: сказано, что по документации, а что по коду" '[[ "$o" == *"по документации Claude Code"* && "$o" == *"может измениться"* ]]'
+
+echo "== 19. rules-check (остановка /compact без записи в память, текстовые правила) и memory-new"
+H=$W/h30; mkdir -p $H/p; E=$(env_for $H)
+(cd $KIT && $E ./install.sh --project $H/p > $W/inst30.txt 2>&1)
+M=$H/.claude/projects/$(echo $H/p | sed 's/[^A-Za-z0-9]/-/g')/memory; RC=$H/.local/bin/rules-check; SF=$H/p/.claude/settings.local.json
+o=$($E $RC --selftest 2>&1); chk "rules-check --selftest проходит" '[[ "$o" == *"15 из 15"* ]]'
+n=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(" ".join("%s=%d" % (ev, sum(1 for e in s["hooks"].get(ev,[]) for h in e["hooks"] if "rules-check" in h["command"])) for ev in ("PreToolUse","Stop","PreCompact")))' $SF)
+chk "rules-check зарегистрирован на три события по одному разу" '[[ "$n" == "PreToolUse=1 Stop=1 PreCompact=1" ]]'
+chk "у rules-check нет onFailure: сбой хука работу не блокирует" '! python3 -c "import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if any(\"onFailure\" in h for v in s[\"hooks\"].values() for e in v for h in e[\"hooks\"] if \"rules-check\" in h[\"command\"]) else 1)" $SF'
+chk "пример правил поставлен рядом с хуками проекта" '[[ -f $H/p/.claude/hooks/rules-check.json ]]'
+r=$(cd $KIT && $E ./install.sh --project $H/p 2>&1); chk "повторная установка с rules-check: изменений нет" '[[ "$r" == *"Изменений нет"* ]]'
+# журнал сессии: реплики человека и запись в память
+J=$W/j30.jsonl
+u() { printf '{"type":"user","message":{"content":"сделай %s"}}\n' "$1"; }
+note() { printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"%s/a.md"}}]}}\n' "$M"; }
+hook() { (cd $H/p && $E CLAUDE_PROJECT_DIR=$H/p $RC 2>&1); }
+{ u 1; u 2; } > $J
+echo '{"hook_event_name":"PreCompact","trigger":"manual","transcript_path":"'$J'","cwd":"'$H/p'"}' | hook >/dev/null; rc=$?
+chk "ручной /compact после 2 реплик без записи проходит" '[[ $rc -eq 0 ]]'
+u 3 >> $J
+o=$(echo '{"hook_event_name":"PreCompact","trigger":"manual","transcript_path":"'$J'","cwd":"'$H/p'"}' | hook); rc=$?
+chk "ручной /compact после 3 реплик без записи остановлен кодом 2" '[[ $rc -eq 2 && "$o" == *"/compact остановлен"* ]]'
+chk "остановка записана в журнал срабатываний" 'grep -q "PreCompact ручное сжатие остановлено" $H/.cache/agent-memory-kit/rules-check.log'
+echo '{"hook_event_name":"PreCompact","trigger":"auto","transcript_path":"'$J'","cwd":"'$H/p'"}' | hook >/dev/null; rc=$?
+chk "автоматическое сжатие не останавливается" '[[ $rc -eq 0 ]]'
+chk "--unsaved считает реплики без записи" '[[ "$($E $RC --unsaved $J)" == 3 ]]'
+note >> $J; u 4 >> $J
+echo '{"hook_event_name":"PreCompact","trigger":"manual","transcript_path":"'$J'","cwd":"'$H/p'"}' | hook >/dev/null; rc=$?
+chk "после записи в память /compact проходит" '[[ $rc -eq 0 ]]'
+chk "--unsaved дочитывает только новое и сбрасывает счёт" '[[ "$($E $RC --unsaved $J)" == 1 ]]'
+{ u 5; u 6; } >> $J
+printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"rules-check --nothing-to-save \\"только вопросы\\""}}]}}\n' >> $J
+echo '{"hook_event_name":"PreCompact","trigger":"manual","transcript_path":"'$J'","cwd":"'$H/p'"}' | hook >/dev/null; rc=$?
+chk "отметка «записывать нечего» снимает остановку" '[[ $rc -eq 0 ]]'
+o=$($E $RC --nothing-to-save 2>&1); rc=$?; chk "--nothing-to-save без причины - отказ" '[[ $rc -eq 2 ]]'
+echo '{"hook_event_name":"PreCompact","trigger":"manual","transcript_path":"'$W/net-zhurnala.jsonl'"}' | hook >/dev/null; rc=$?
+chk "нет журнала сессии - не блокирует" '[[ $rc -eq 0 ]]'
+echo 'не json' | hook >/dev/null; rc=$?; chk "кривой вход хука - не блокирует" '[[ $rc -eq 0 ]]'
+# текстовые правила: по умолчанию выключены
+tw() { echo '{"hook_event_name":"PreToolUse","tool_name":"'$1'","tool_input":'"$2"',"cwd":"'$H/p'"}' | hook; }
+tw Write '{"file_path":"/x/a.md","content":"слово ZAPRET тут"}' >/dev/null; rc=$?
+chk "без включённых правил запись проходит" '[[ $rc -eq 0 ]]'
+cat > $H/p/.claude/hooks/rules-check.json <<'JSON'
+{"max_turns_without_note": 2, "text_rules": [
+  {"why": "слово ZAPRET запрещено", "pattern": "ZAPRET", "where": ["file", "command", "answer"], "skip_paths": "/vendor/", "allow_mark": "# rule-ok"},
+  {"enabled": false, "why": "выключенное правило", "pattern": "VYKL"}]}
+JSON
+o=$(tw Write '{"file_path":"/x/a.md","content":"слово ZAPRET тут"}'); rc=$?
+chk "своё правило: Write с запретным текстом - блок с причиной" '[[ $rc -eq 2 && "$o" == *"слово ZAPRET запрещено"* ]]'
+tw Edit '{"file_path":"/x/a.md","old_string":"ZAPRET","new_string":"хорошо"}' >/dev/null; rc=$?
+chk "Edit: запретное только в старом тексте - пропуск" '[[ $rc -eq 0 ]]'
+tw Write '{"file_path":"/x/vendor/a.md","content":"ZAPRET"}' >/dev/null; r1=$?
+tw Write '{"file_path":"/x/a.md","content":"VYKL"}' >/dev/null; r2=$?
+chk "skip_paths и выключенное правило - пропуск" '[[ $r1 -eq 0 && $r2 -eq 0 ]]'
+tw Bash '{"command":"echo ZAPRET"}' >/dev/null; r1=$?; tw Bash '{"command":"echo ZAPRET # rule-ok"}' >/dev/null; r2=$?
+chk "Bash: блок, с пометкой allow_mark - пропуск" '[[ $r1 -eq 2 && $r2 -eq 0 ]]'
+o=$(echo '{"hook_event_name":"Stop","last_assistant_message":"вот ZAPRET в ответе","cwd":"'$H/p'"}' | hook)
+chk "Stop: ответ с запретным текстом возвращается агенту" '[[ "$o" == *"\"decision\": \"block\""* && "$o" == *"слово ZAPRET запрещено"* ]]'
+o=$(echo '{"hook_event_name":"Stop","stop_hook_active":true,"last_assistant_message":"вот ZAPRET","cwd":"'$H/p'"}' | hook)
+chk "Stop: второй раз ответ не держит" '[[ -z "$o" ]]'
+o=$(printf '%s' '{"hook_event_name":"Stop","last_assistant_message":"пример:\n```\nZAPRET\n```\nконец","cwd":"'$H/p'"}' | hook)
+chk "Stop: запретное внутри блока кода не считается" '[[ -z "$o" ]]'
+{ u 1; u 2; } > $J
+echo '{"hook_event_name":"PreCompact","trigger":"manual","transcript_path":"'$J'","cwd":"'$H/p'"}' | hook >/dev/null; rc=$?
+chk "max_turns_without_note из настроек (2) действует" '[[ $rc -eq 2 ]]'
+echo '{"text_rules": [{"why": "x", "pattern": "("}]}' > $H/p/.claude/hooks/rules-check.json
+o=$(tw Write '{"file_path":"/x/a.md","content":"ZAPRET"}'); rc=$?
+chk "ошибка в rules-check.json: не блокирует, но говорит" '[[ $rc -ne 2 && "$o" == *"не разобрано"* ]]'
+o=$(cd $H/p && $E CLAUDE_PROJECT_DIR=$H/p $RC --check-config 2>&1); rc=$?
+chk "--check-config: код 1 и причина" '[[ $rc -eq 1 && "$o" == *"правило 1"* ]]'
+o=$(cd $H/p && $E CLAUDE_PROJECT_DIR=$H/p memory-lint 2>&1)
+chk "memory-lint предупреждает об ошибке в rules-check.json" '[[ "$o" == *"текстовые правила не действуют"* ]]'
+cp $KIT/hooks/rules-check.json $H/p/.claude/hooks/rules-check.json
+o=$(cd $H/p && $E CLAUDE_PROJECT_DIR=$H/p $RC --check-config 2>&1); rc=$?
+chk "пример правил из набора разбирается, оба правила выключены" '[[ $rc -eq 0 && "$o" == *"текстовых правил 0"* ]]'
+# memory-new
+o=$(cd $H/p && printf '**Факт:** бэкап в 03:00\n' | $E memory-new backup-time --desc "Когда идёт бэкап базы" --type project --area area-example --title "Время бэкапа" --hook "перед правкой схемы" --verified today 2>&1); rc=$?
+chk "memory-new: заметка создана, lint чист" '[[ $rc -eq 0 && -f $M/backup-time.md && "$o" == *"замечаний нет"* ]]'
+chk "memory-new: паспорт с description, type и verified" 'grep -q "^description: \"Когда идёт бэкап базы\"$" $M/backup-time.md && grep -q "^  type: project$" $M/backup-time.md && grep -q "^  verified: $(date +%F)$" $M/backup-time.md'
+chk "memory-new: строка в индексе области" 'grep -qxF -- "- [Время бэкапа](backup-time.md) - перед правкой схемы" $M/area-example.md'
+o=$(cd $H/p && $E memory-find бэкап 2>&1); chk "memory-new: заметку находит memory-find" '[[ "$o" == *backup-time.md* ]]'
+before=$(cat $M/area-example.md)
+o=$(cd $H/p && echo текст | $E memory-new backup-time --desc d --type project --area area-example --title t 2>&1); r1=$?
+o2=$(cd $H/p && echo текст | $E memory-new other-note --desc d --type project --area area-net-takogo --title t 2>&1); r2=$?
+o3=$(cd $H/p && $E memory-new empty-note --desc d --type project --area area-example --title t </dev/null 2>&1); r3=$?
+o4=$(cd $H/p && echo текст | $E memory-new Bad_Name --desc d --type project --area area-example --title t 2>&1); r4=$?
+chk "memory-new: занятое имя, нет индекса, пустой текст, кривое имя - отказ" '[[ $r1 -ne 0 && $r2 -ne 0 && $r3 -ne 0 && $r4 -ne 0 && "$o" == *"уже есть"* && "$o2" == *"нет индекса"* && "$o3" == *"пустой текст"* ]]'
+chk "memory-new: при отказе ничего не записано" '[[ "$(cat $M/area-example.md)" == "$before" && ! -e $M/other-note.md && ! -e $M/empty-note.md ]]'
+printf '{"type":"user","message":{"content":"а"}}\n{"type":"user","message":{"content":"б"}}\n{"type":"user","message":{"content":"в"}}\n{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"memory-new x --desc d --type project --area area-example --title t <<TXT"}}]}}\n' > $J
+echo '{"hook_event_name":"PreCompact","trigger":"manual","transcript_path":"'$J'","cwd":"'$H/p'"}' | hook >/dev/null; rc=$?
+chk "команда memory-new в журнале считается записью в память" '[[ $rc -eq 0 ]]'
+$E memory-sync --no-push; chk "rules-check, memory-new и правила идут в копию" '[[ -n "$(git -C $H/agent-brain ls-files setup/bin/rules-check)" && -n "$(git -C $H/agent-brain ls-files setup/bin/memory-new)" && -n "$(git -C $H/agent-brain ls-files "setup/projects/*/hooks/rules-check.json")" ]]'
+(cd $KIT && $E ./install.sh --project $H/p --remove-global-hooks >/dev/null 2>&1)
+H=$W/h31; mkdir -p $H/q; E=$(env_for $H)
+(cd $KIT && $E ./install.sh >/dev/null 2>&1 && $E ./install.sh --project $H/q --remove-global-hooks >/dev/null 2>&1)
+chk "--remove-global-hooks убирает и rules-check из общего settings" '! grep -q "rules-check" $H/.claude/settings.json'
 
 echo; echo "ИТОГ: прошло $pass, не прошло $fail"

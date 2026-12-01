@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""rules-check - правила, которые проверяет машина, а не память агента о них.
+
+Один хук Claude Code на три события, вход - JSON хука со stdin:
+  PreCompact  - ручной /compact не проходит, пока сделанное не записано в память:
+                после последней записи в память прошло max_turns_without_note реплик
+                человека (по умолчанию 3) - сжатие остановлено кодом 2;
+  PreToolUse  - (Write, Edit, Bash) запрещённый текст в новом содержимом файла или в команде;
+  Stop        - запрещённый текст в итоговом ответе: агент получает ответ назад один раз.
+Текстовые правила - свои, в rules-check.json (рядом с guard-rules.json); без файла работает
+только остановка /compact. Срабатывания пишутся в ~/.cache/agent-memory-kit/rules-check.log:
+по журналу видно, какие правила работают, а какие висят вывеской.
+
+Сбой самого хука и ошибка в rules-check.json команду не блокируют (это проверка порядка,
+а не сторож опасных команд): ошибка идёт в stderr и в журнал, `memory-lint` о ней скажет.
+
+    rules-check --selftest                    проверка на заведомо неверных и верных входах
+    rules-check --check-config                разбор rules-check.json: код 1 и причина при ошибке
+    rules-check --unsaved ЖУРНАЛ.jsonl        сколько реплик человека не записано в память
+                                              (для строки состояния; читает только дописанное)
+    rules-check --nothing-to-save "почему"    записывать нечего (разговор без работы):
+                                              агент ставит отметку, остановка /compact снимается
+
+Что считается записью в память: Write или Edit файла в каталоге памяти, команда memory-new,
+отметка --nothing-to-save, либо команда Bash, которая пишет в файл памяти (>>, cat >, tee,
+sed -i). Реплики и записи берутся из журнала сессии - его формат Claude Code называет
+внутренним: после обновления Claude Code проверьте `rules-check --selftest` и один /compact.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+LOG = os.path.expanduser(os.environ.get("RULES_CHECK_LOG", "~/.cache/agent-memory-kit/rules-check.log"))
+STATE_DIR = os.path.expanduser("~/.cache/agent-memory-kit/rules-check")
+DEFAULT_MAX_TURNS = 3
+WHERE = ("file", "command", "answer")
+FIRST_WINDOW = 3 * 1024 * 1024
+
+
+def log(event, what):
+    try:
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        fd = os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write("%s %s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), event, what))
+    except OSError:
+        pass
+
+
+def config_path(cwd=None):
+    """rules-check.json: RULES_CHECK_CONFIG, затем <проект>/.claude/hooks, затем ~/.claude/hooks."""
+    env = os.environ.get("RULES_CHECK_CONFIG")
+    if env:
+        return env
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    cands = []
+    for d in (os.environ.get("CLAUDE_PROJECT_DIR"), cwd):
+        if d:
+            cands.append(os.path.join(d, ".claude", "hooks", "rules-check.json"))
+    cands.append(os.path.join(base, "hooks", "rules-check.json"))
+    for p in cands:
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def load_config(path):
+    """Возвращает (настройки, ошибка). Нет файла - настройки по умолчанию без текстовых правил."""
+    cfg = {"max_turns_without_note": DEFAULT_MAX_TURNS, "rules": []}
+    if not path:
+        return cfg, None
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except OSError as e:
+        return cfg, "%s не читается (%s)" % (path, e.__class__.__name__)
+    except ValueError as e:
+        return cfg, "%s не разобран: %s" % (path, e)
+    if not isinstance(raw, dict):
+        return cfg, "%s: ожидался объект" % path
+    n = raw.get("max_turns_without_note", DEFAULT_MAX_TURNS)
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        return cfg, "%s: max_turns_without_note - целое число от 0 (0 выключает остановку /compact)" % path
+    cfg["max_turns_without_note"] = n
+    rules = raw.get("text_rules", [])
+    if not isinstance(rules, list):
+        return cfg, "%s: text_rules - список" % path
+    for i, r in enumerate(rules, 1):
+        if not isinstance(r, dict):
+            return cfg, "%s: правило %d - не объект" % (path, i)
+        if r.get("enabled") is False:
+            continue
+        why, pat, where = r.get("why"), r.get("pattern"), r.get("where", list(WHERE))
+        if not isinstance(why, str) or not why.strip() or not isinstance(pat, str) or not pat:
+            return cfg, "%s: правилу %d нужны строки why и pattern" % (path, i)
+        if not isinstance(where, list) or not where or any(w not in WHERE for w in where):
+            return cfg, "%s: правило %d - where из %s" % (path, i, ", ".join(WHERE))
+        try:
+            rx = re.compile(pat)
+            skip = re.compile(r["skip_paths"]) if r.get("skip_paths") else None
+        except (re.error, TypeError) as e:
+            return cfg, "%s: правило %d - регулярное выражение не разобрано (%s)" % (path, i, e)
+        mark = r.get("allow_mark")
+        if mark is not None and (not isinstance(mark, str) or not mark.strip()):
+            return cfg, "%s: правило %d - allow_mark должен быть непустой строкой" % (path, i)
+        cfg["rules"].append({"why": why.strip(), "rx": rx, "where": where, "skip": skip, "mark": mark})
+    return cfg, None
+
+
+def strip_code(text):
+    """Ответ без блоков ``` и `кода`: правило для ответа с "skip_code": true их не смотрит."""
+    text = re.sub(r"```.*?```", "", text, flags=re.S)
+    text = re.sub(r"```.*", "", text, flags=re.S)
+    return re.sub(r"`[^`\n]*`", "", text)
+
+
+def text_problems(cfg, where, text, path=""):
+    out = []
+    for r in cfg["rules"]:
+        if where not in r["where"] or not isinstance(text, str):
+            continue
+        if where == "file" and r["skip"] and r["skip"].search(path):
+            continue
+        if where == "command" and r["mark"] and r["mark"] in text:
+            continue
+        if r["rx"].search(text):
+            out.append(r["why"])
+    return out
+
+
+def pre_tool_use(d, cfg):
+    tool = d.get("tool_name")
+    ti = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+    if tool == "Write":
+        where, text, path = "file", ti.get("content"), str(ti.get("file_path", ""))
+    elif tool == "Edit":
+        where, text, path = "file", ti.get("new_string"), str(ti.get("file_path", ""))
+    elif tool == "Bash":
+        where, text, path = "command", ti.get("command"), ""
+    else:
+        return 0
+    problems = text_problems(cfg, where, text, path)
+    if not problems:
+        return 0
+    log("PreToolUse", "%s %s: %s" % (tool, path[:120] or "команда", "; ".join(problems)[:200]))
+    marks = sorted({r["mark"] for r in cfg["rules"] if r["mark"] and "command" in r["where"]})
+    hint = (" В команде правило снимает пометка %s." % " или ".join(marks)) if where == "command" and marks else ""
+    print("Заблокировано rules-check (%s): %s.%s" % (path or "команда", "; ".join(problems), hint), file=sys.stderr)
+    return 2
+
+
+def last_answer(d):
+    text = d.get("last_assistant_message")
+    if isinstance(text, str) and text:
+        return text
+    path = d.get("transcript_path")
+    if not path or not os.path.exists(path):
+        return ""
+    answer = ""
+    with open(path, encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(r, dict) or r.get("isSidechain") or r.get("type") != "assistant":
+                continue
+            content = (r.get("message") or {}).get("content")
+            if isinstance(content, list):
+                parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+                if any(parts):
+                    answer = "\n".join(parts)
+    return answer
+
+
+def stop(d, cfg):
+    if d.get("stop_hook_active"):          # уже возвращали ответ - второй раз не держим
+        return 0
+    problems = text_problems(cfg, "answer", strip_code(last_answer(d)))
+    if not problems:
+        return 0
+    log("Stop", "; ".join(problems)[:300])
+    print(json.dumps({"decision": "block",
+                      "reason": "rules-check, в ответе нарушены правила: " + "; ".join(problems[:5]) +
+                                ". Повтори ответ целиком, исправив это."}, ensure_ascii=False))
+    return 0
+
+
+def memory_marks():
+    """Признаки пути памяти: каталог /memory/ и явно заданные MEM_DIR, autoMemoryDirectory."""
+    marks = ["/memory/"]
+    env = os.environ.get("MEM_DIR")
+    if env:
+        marks.append(env.rstrip("/") + "/")
+    try:
+        from memkit_common import auto_memory_dir
+        explicit = auto_memory_dir(os.environ.get("CLAUDE_PROJECT_DIR"))[0]
+        if explicit:
+            marks.append(explicit.rstrip("/") + "/")
+    except Exception:
+        pass
+    return marks
+
+
+MARKS = None
+WRITE_OP = re.compile(r">>|>\s*\S|\bcat\s*>|\bsed\s+-i|\.write\(|\btee\s|\bcp\s|\bmv\s")
+
+
+def is_memory_write(block):
+    global MARKS
+    if not isinstance(block, dict) or block.get("type") != "tool_use":
+        return False
+    if MARKS is None:
+        MARKS = memory_marks()
+    name = block.get("name")
+    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+    if name in ("Write", "Edit"):
+        path = str(inp.get("file_path", ""))
+        return any(m in path for m in MARKS)
+    if name == "Bash":
+        cmd = str(inp.get("command", ""))
+        if re.search(r"\bmemory-new\b", cmd) or re.search(r"\brules-check\s+--nothing-to-save\b", cmd):
+            return True
+        return any(m in cmd for m in MARKS) and WRITE_OP.search(cmd) is not None
+    return False
+
+
+def count_line(line, turns):
+    """Строка журнала сессии: реплика человека +1, запись в память - сброс в 0."""
+    try:
+        r = json.loads(line)
+    except ValueError:
+        return turns
+    if not isinstance(r, dict) or r.get("isSidechain"):
+        return turns
+    content = (r.get("message") or {}).get("content")
+    if r.get("type") == "user" and isinstance(content, str) and not r.get("isMeta") \
+            and not r.get("isCompactSummary") and not content.startswith("<"):
+        return turns + 1
+    if r.get("type") == "assistant" and isinstance(content, list):
+        if any(is_memory_write(b) for b in content):
+            return 0
+    return turns
+
+
+def turns_without_note(path):
+    """Сколько реплик человека прошло после последней записи в память; None - журнала нет."""
+    if not path or not os.path.exists(path):
+        return None
+    turns = 0
+    with open(path, encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            turns = count_line(line, turns)
+    return turns
+
+
+def unsaved(path):
+    """То же для строки состояния, быстро: читает только дописанное с прошлого вызова
+    (состояние в ~/.cache/agent-memory-kit/rules-check), первый раз - последние 3 МБ журнала."""
+    size = os.path.getsize(path)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    state_path = os.path.join(STATE_DIR, "unsaved-" + re.sub(r"\W", "", os.path.basename(path))[:80] + ".json")
+    try:
+        with open(state_path, encoding="utf-8") as f:
+            st = json.load(f)
+        if st["offset"] > size:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        st = {"offset": max(0, size - FIRST_WINDOW), "turns": 0, "skip_first": size > FIRST_WINDOW}
+    with open(path, "rb") as f:
+        f.seek(st["offset"])
+        data = f.read()
+    end = data.rfind(b"\n") + 1                      # только целые строки
+    lines = data[:end].split(b"\n")
+    if st.get("skip_first") and lines:               # начали с середины строки
+        lines = lines[1:]
+        st["skip_first"] = False
+    for raw in lines:
+        if raw:
+            st["turns"] = count_line(raw.decode("utf-8", "ignore"), st["turns"])
+    st["offset"] += end
+    tmp = state_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f)
+    os.replace(tmp, state_path)
+    return st["turns"]
+
+
+def pre_compact(d, cfg):
+    limit = cfg["max_turns_without_note"]
+    if d.get("trigger") != "manual" or not limit:
+        return 0
+    turns = turns_without_note(d.get("transcript_path"))
+    if turns is None or turns < limit:
+        return 0
+    log("PreCompact", "ручное сжатие остановлено: %d реплик без записи в память" % turns)
+    print("rules-check: /compact остановлен - после последней записи в память прошло %d реплик. "
+          "Попросите агента записать сделанное в память и повторите /compact; если записывать нечего, "
+          "агент выполнит: rules-check --nothing-to-save \"почему\"." % turns, file=sys.stderr)
+    return 2
+
+
+def selftest():
+    global MARKS
+    MARKS = ["/memory/"]
+    cfg, err = load_config(None)
+    cfg["rules"] = [{"why": "слово ZAPRET", "rx": re.compile("ZAPRET"), "where": list(WHERE),
+                     "skip": re.compile(r"/vendor/"), "mark": "# rule-ok"}]
+
+    def tool(name, **inp):
+        return {"tool_name": name, "tool_input": inp}
+
+    def journal(lines):
+        turns = 0
+        for l in lines:
+            turns = count_line(json.dumps(l), turns)
+        return turns
+
+    user = {"type": "user", "message": {"content": "сделай"}}
+    note = {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Edit", "input": {"file_path": "/h/.claude/projects/p/memory/a.md"}}]}}
+    read = {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "cat /h/.claude/projects/p/memory/a.md"}}]}}
+    empty = {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "rules-check --nothing-to-save \"только вопросы\""}}]}}
+    side = dict(user, isSidechain=True)
+    summary = dict(user, isCompactSummary=True)
+    cases = [
+        ("без файла настроек ошибки нет", err, None),
+        ("Write с запретным текстом - блок", pre_tool_use(tool("Write", file_path="/x", content="a ZAPRET b"), cfg), 2),
+        ("Write без него - пропуск", pre_tool_use(tool("Write", file_path="/x", content="a b"), cfg), 0),
+        ("Edit: запретное только в старом тексте - пропуск",
+         pre_tool_use(tool("Edit", file_path="/x", old_string="ZAPRET", new_string="ok"), cfg), 0),
+        ("путь из skip_paths - пропуск", pre_tool_use(tool("Write", file_path="/p/vendor/x", content="ZAPRET"), cfg), 0),
+        ("Bash с запретным текстом - блок", pre_tool_use(tool("Bash", command="echo ZAPRET"), cfg), 2),
+        ("Bash с пометкой - пропуск", pre_tool_use(tool("Bash", command="echo ZAPRET # rule-ok"), cfg), 0),
+        ("чужой инструмент - пропуск", pre_tool_use(tool("Read", file_path="/x"), cfg), 0),
+        ("ответ с запретным текстом ловится", bool(text_problems(cfg, "answer", strip_code("вот ZAPRET"))), True),
+        ("запретное в блоке кода ответа не считается", bool(text_problems(cfg, "answer", strip_code("```\nZAPRET\n```"))), False),
+        ("три реплики без записи - 3", journal([user, user, user]), 3),
+        ("запись в память сбрасывает счёт", journal([user, user, note, user]), 1),
+        ("чтение памяти - не запись", journal([user, user, read]), 2),
+        ("отметка «записывать нечего» сбрасывает счёт", journal([user, user, user, empty]), 0),
+        ("реплики подагента и сводка сжатия не считаются", journal([user, side, summary]), 1),
+    ]
+    failed = [name for name, got, want in cases if got != want]
+    print("rules-check selftest: %d из %d" % (len(cases) - len(failed), len(cases)))
+    for name in failed:
+        print("  НЕ ПРОШЛО: " + name)
+    return 1 if failed else 0
+
+
+def main():
+    global LOG
+    a = sys.argv[1:]
+    if a[:1] == ["--selftest"]:
+        LOG = os.devnull
+        with open(os.devnull, "w") as null:
+            err, sys.stderr = sys.stderr, null
+            try:
+                return selftest()
+            finally:
+                sys.stderr = err
+    if a[:1] == ["--check-config"]:
+        path = config_path(os.getcwd())
+        cfg, err = load_config(path)
+        if err:
+            print("rules-check: " + err)
+            return 1
+        print("rules-check: %s; текстовых правил %d, остановка /compact после %s"
+              % (path or "файла rules-check.json нет", len(cfg["rules"]),
+                 ("%d реплик без записи" % cfg["max_turns_without_note"]) if cfg["max_turns_without_note"] else "выключена"))
+        return 0
+    if a[:1] == ["--unsaved"]:
+        try:
+            print(unsaved(a[1]))
+        except Exception:
+            print("?")
+        return 0
+    if a[:1] == ["--nothing-to-save"]:
+        if len(a) < 2 or not a[1].strip():
+            print("rules-check --nothing-to-save \"почему записывать нечего\"", file=sys.stderr)
+            return 2
+        log("NothingToSave", " ".join(a[1:])[:200])
+        print("rules-check: отмечено, записывать нечего")
+        return 0
+    if a:
+        print(__doc__)
+        return 2
+    try:
+        d = json.load(sys.stdin)
+        if not isinstance(d, dict):
+            return 0
+        cfg, err = load_config(config_path(d.get("cwd")))
+        if err:
+            log("ERROR", err[:200])
+            print("rules-check: " + err + " - текстовые правила не действуют", file=sys.stderr)
+        event = d.get("hook_event_name")
+        if event == "PreToolUse":
+            return pre_tool_use(d, cfg)
+        if event == "Stop":
+            return stop(d, cfg)
+        if event == "PreCompact":
+            return pre_compact(d, cfg)
+        return 1 if err else 0
+    except Exception as e:
+        log("ERROR", e.__class__.__name__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

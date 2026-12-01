@@ -42,7 +42,9 @@ time move to `~/.claude/skills-off` and stop spending context.
 | `memory-lint` | Order check: size of MEMORY.md, every note is in an index, no index line without a file, no broken `[[links]]`, no identical notes; skill sizes. Exit code 1 on findings. `--pairs` - similar note pairs to compare by eye. `--compat` - Claude Code version and a check of the memory directory naming rule |
 | `memory-find words` | Search over the memory in a fraction of a second, no model: top notes with description and matching lines, plus open tasks. Words are matched without their ending, Russian or English (modems finds modem) |
 | `memory-stale <area>` | Which notes of an area have not been checked against reality for a long time |
+| `memory-new name ...` | A new note in one command: the file with its header, a line in the area index, a `memory-lint` run. The note text comes from stdin |
 | `memory-find-hook` | Hook: on the first message of a session it suggests matching notes to the agent |
+| `rules-check` | One hook for three events. PreCompact: a manual `/compact` is stopped if 3 messages from the person have passed since the last write to memory. PreToolUse and Stop: your own text rules from `rules-check.json` (forbidden text in a file, a command, the answer). `--unsaved log` prints the number of unsaved messages for a status line |
 | `hooks/precompact-hint.sh` | PreCompact hook: instructions on what to keep in the summary when the conversation is compacted |
 | `skills-rotate` | Removes skills not called for 14 days from the session list (`--apply`), brings one back with `--back NAME`. A call is Skill from the model, a `/name` command from a person, or a read of the skill file |
 | `memory-sync` | Collects into git (`~/agent-brain`) the memory of registered projects, skills, hooks and the hooks section of settings.json (for a `--project` install: its `.claude/hooks`, CLAUDE.md and hooks from settings.local.json); cuts out files that look like keys and passwords; only its own paths go into the commit and the check; distributes copies with a plain push (no `--force`); any error is exit code 1 and a line in the log |
@@ -152,7 +154,7 @@ The slug rule is documented for session logs, which is why it is a fallback: if 
 memory is still found through the setting.
 
 Not promised by the documentation, held up by reading the code: the session log format (used by
-`skills-rotate` and the name check), the `name`/`description` fields of a note header, the git root for
+`skills-rotate`, `rules-check` and the name check), the `name`/`description` fields of a note header, the git root for
 memory (two documentation pages disagree), and background memory consolidation. Details are in
 "What Claude Code does with memory on its own". The kit was checked on versions 2.1.332 and 2.1.333.
 After updating Claude Code:
@@ -237,13 +239,50 @@ The installer appends a block about this to CLAUDE.md (user or project) and exam
 
 - Start of a task - `memory-find` with the words of the task; entering a topic - the area index and `memory-stale`.
 - A lesson, a decision, a pitfall goes into a note right away, not at the end: what is not written down
-  is lost on `/compact` and `/clear`.
+  is lost on `/compact` and `/clear`. A new note is one command: `memory-new`.
 - The word "итог" ("wrap up") closes the work: what was done goes into a note, what is open goes as a
   line into `open-<topic>.md`, then `memory-lint`.
 - Checked a fact with a command - `verified` in the note. A retelling without a check is not a fact.
 - Secrets are not written into memory - only the path to the secret file; `memory-sync` checks this once
   more (known key formats, a password in a URL, an assignment after the words password, token and the
   Russian words for password, token, secret, key, including forms like "password for the database: ...").
+
+## Rules checked by a machine
+
+A rule in CLAUDE.md holds only as long as the agent remembers it. The longer the conversation, the worse
+that works, and it is worst right before compaction, when the work is not written down yet. `rules-check`
+moves such rules from text into a hook.
+
+**Write to memory before compaction.** The hook counts, from the session log, the person's messages since
+the last write to memory. At three, a manual `/compact` is stopped with an explanation. The person asks the
+agent to write down what was done and repeats `/compact`. If there is nothing to write (a conversation of
+questions), the agent leaves a mark with `rules-check --nothing-to-save "why"` and the stop is lifted; the
+mark goes to the hit log. Automatic compaction is not stopped: no person started it, and refusing there
+would mean losing the conversation. The threshold is `max_turns_without_note` in `rules-check.json`; 0 turns it off.
+
+A write to memory is: Write or Edit of a file in the memory directory, the `memory-new` command, the
+`--nothing-to-save` mark, or a Bash command that writes to a memory file.
+
+**Your own text rules.** `rules-check.json` (next to `guard-rules.json`) holds a list: a regular expression,
+what to tell the agent, and where to look: `file` (new text of Write and Edit), `command` (a Bash command),
+`answer` (the final answer, code blocks excluded). A violation in a file or command is blocked before it
+runs; an answer with a violation is returned to the agent once to fix. The kit ships two examples, both disabled.
+
+```json
+{"why": "a diff in the answer - describe changes in words", "pattern": "(?m)^@@ .* @@", "where": ["answer"]}
+```
+
+**The hit log** is `~/.cache/agent-memory-kit/rules-check.log`. It shows which rules work and which have
+never fired. A rule a machine cannot check stays in CLAUDE.md; one it can check is worth moving here.
+
+**Status line.** `rules-check --unsaved <path to the session log>` prints the number of messages without a
+write to memory; it reads only what was appended since the last call. Claude Code passes the log path to
+the status line command in the `transcript_path` field.
+
+What the hook does not do: it does not block work when it fails itself or when `rules-check.json` has an
+error (`rules-check --check-config` and `memory-lint` show the error); it does not see a write to memory
+made from inside a script; it relies on the session log format, which Claude Code calls internal - after
+updating Claude Code run `rules-check --selftest` and one `/compact`. The hook's messages are in Russian.
 
 ## What the kit does not do
 

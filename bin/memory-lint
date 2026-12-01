@@ -127,6 +127,21 @@ def pairs():
     return 0
 
 
+def check_rules(warns):
+    """rules-check.json с ошибкой: текстовые правила молча не действуют - сказать об этом."""
+    import subprocess
+    rc = os.path.join(os.path.dirname(os.path.realpath(__file__)), "rules-check")
+    if not os.path.exists(rc):
+        return
+    try:
+        r = subprocess.run([sys.executable, rc, "--check-config"], capture_output=True, text=True, timeout=10)
+    except Exception:
+        return
+    if r.returncode != 0:
+        warns.append((r.stdout.strip() or "rules-check --check-config: код %d" % r.returncode)
+                     + " - текстовые правила не действуют")
+
+
 def check_skills(warns):
     sk = os.path.expanduser(os.environ.get("SKILLS_DIR", "~/.claude/skills"))
     for s in sorted(os.listdir(sk)) if os.path.isdir(sk) else []:
@@ -190,6 +205,7 @@ def main():
 
     cnt = check_notes(problems, warns)
     check_skills(warns)
+    check_rules(warns)
     print("MEMORY.md: %.1f КБ, %d строк, открытое %d строк; заметок %d (%s)"
           % (kb, lines, open_rows, len(notes), ", ".join("%s %d" % (STATUSES[s], cnt[s]) for s in STATUSES)))
     if warns:

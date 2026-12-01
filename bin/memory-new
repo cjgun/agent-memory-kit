@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""memory-new - новая заметка памяти одной командой.
+
+Делает разом то, что иначе три действия, из которых одно забывается: файл заметки с паспортом,
+строка в индекс области, проверка memory-lint. Текст заметки - со stdin.
+
+    memory-new ИМЯ --desc "одна строка: о чём заметка" --type project --area area-web \\
+               --title "Заголовок в индексе" --hook "зачем открывать, коротко" <<'TXT'
+    **Факт:** ...
+    **Почему:** ...
+    **Как применять:** ...
+    TXT
+
+ИМЯ - имя файла без .md: строчные латинские буквы, цифры, дефис.
+--type: user | feedback | project | reference.
+--area: файл индекса области (area-*.md) или MEMORY (строка пойдёт в MEMORY.md).
+--verified ГГГГ-ММ-ДД: факт сверен командой в этот день (сегодня - `--verified today`).
+Заметка с таким именем уже есть, нет индекса, пустой текст - отказ, ничего не записано.
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+
+try:
+    from memkit_common import mem_dir
+except ImportError:
+    sys.exit("%s: рядом нет memkit_common.py - переустановите набор: ./install.sh" % os.path.basename(sys.argv[0]))
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="memory-new", description="Новая заметка памяти одной командой",
+                                 epilog="Текст заметки - со stdin.")
+    ap.add_argument("name")
+    ap.add_argument("--desc", required=True)
+    ap.add_argument("--type", required=True, choices=["user", "feedback", "project", "reference"])
+    ap.add_argument("--area", required=True)
+    ap.add_argument("--title", required=True)
+    ap.add_argument("--hook", default="")
+    ap.add_argument("--verified", default="")
+    a = ap.parse_args()
+
+    me = "memory-new"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", a.name):
+        sys.exit("%s: имя - строчные латинские буквы, цифры и дефис: %s" % (me, a.name))
+    if a.name == "MEMORY" or a.name.startswith(("area-", "open-")):
+        sys.exit("%s: имена area-*, open-* заняты под индексы и открытое" % me)
+    for field, val in (("--desc", a.desc), ("--title", a.title), ("--hook", a.hook)):
+        if "\n" in val or "\r" in val:
+            sys.exit("%s: %s - одна строка" % (me, field))
+    if not a.desc.strip() or not a.title.strip():
+        sys.exit("%s: --desc и --title не могут быть пустыми" % me)
+    if "]" in a.title or "[" in a.title:
+        sys.exit("%s: в --title нельзя квадратные скобки - сломают строку индекса" % me)
+    verified = a.verified.strip()
+    if verified == "today":
+        verified = datetime.date.today().isoformat()
+    if verified:
+        try:
+            datetime.date.fromisoformat(verified)
+        except ValueError:
+            sys.exit("%s: --verified - дата ГГГГ-ММ-ДД или today" % me)
+
+    mem = mem_dir()
+    path = os.path.join(mem, a.name + ".md")
+    area = re.sub(r"\.md$", "", os.path.basename(a.area))
+    if area != "MEMORY" and not area.startswith("area-"):
+        sys.exit("%s: --area - файл индекса area-*.md или MEMORY, а не %s" % (me, a.area))
+    index = os.path.join(mem, area + ".md")
+    if os.path.exists(path):
+        sys.exit("%s: заметка уже есть, правьте её: %s" % (me, path))
+    if not os.path.isfile(index):
+        have = sorted(f[:-3] for f in os.listdir(mem) if f.startswith("area-") and f.endswith(".md"))
+        sys.exit("%s: нет индекса %s; есть: %s" % (me, index, ", ".join(have) or "ни одного area-*.md"))
+    body = sys.stdin.read().strip() if not sys.stdin.isatty() else ""
+    if not body:
+        sys.exit("%s: пустой текст заметки (подайте его на stdin)" % me)
+
+    head = ["---", "name: %s" % a.name, "description: %s" % json.dumps(a.desc.strip(), ensure_ascii=False),
+            "metadata:", "  type: %s" % a.type]
+    if verified:
+        head.append("  verified: %s" % verified)
+    head.append("---")
+    line = "- [%s](%s.md)%s\n" % (a.title.strip(), a.name, " - " + a.hook.strip() if a.hook.strip() else "")
+    with open(index, encoding="utf-8") as f:
+        old = f.read()
+    # сначала заметка (режим "x": не затрёт файл, появившийся между проверкой и записью), потом индекс
+    with open(path, "x", encoding="utf-8") as f:
+        f.write("\n".join(head) + "\n\n" + body + "\n")
+    with open(index, "a", encoding="utf-8") as f:
+        f.write(("" if not old or old.endswith("\n") else "\n") + line)
+
+    print("%s: %s.md, строка в %s.md" % (me, a.name, area))
+    lint = os.path.join(os.path.dirname(os.path.realpath(__file__)), "memory-lint")
+    if os.path.exists(lint):
+        r = subprocess.run([sys.executable, lint], capture_output=True, text=True, env=dict(os.environ, MEM_DIR=mem))
+        keep = [l for l in r.stdout.splitlines() if a.name in l or "ЗАМЕЧАНИЯ" in l or "замечаний нет" in l]
+        print("\n".join(keep[-4:]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
