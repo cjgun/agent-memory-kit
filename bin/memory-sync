@@ -163,9 +163,13 @@ known = re.compile(
     r"|xox[bpas]-[A-Za-z0-9-]{20,}|[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}"
     r"|y0_[A-Za-z0-9_-]{20,}|AQVN[A-Za-z0-9_-]{10,}|OAuth [A-Za-z0-9_-]{20,}|Bearer [A-Za-z0-9_.-]{25,}"
     r"|://[^/\s:@]+:[^/\s:@]{6,}@")                  # пароль в адресе: proto://user:pass@host
-# пароль или ключ в присваивании: password=..., "token": "...", api_key: ...
-assign = re.compile(r"(?i)(pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)"
-                    r"[\"']?\s*[:=]\s*[\"']?([^\s\"',;]{8,})")
+# пароль или ключ в присваивании: password=..., "token": "...", api_key: ..., «пароль от базы: ...»
+# (слово-признак, до трёх слов пояснения, затем : или =)
+assign = re.compile(r"(?i)(?<![a-zа-яё])(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?"
+                    r"|(?:пароль|токен|секрет|ключ|пин(?:-код)?)(?![а-яё]))"
+                    r"(?:[ \t]+[^\s:=\"'`]{1,20}){0,3}"
+                    r"[\"']?[ \t]*[:=][ \t]*[\"'`]?([^\s\"'`,;)]{8,})")
+public = re.compile(r"(?i)sha\d+|md5|отпечат|fingerprint")   # отпечаток ключа - не секрет
 extra = os.environ.get("SECRET_RX_EXTRA")
 extra = re.compile(extra) if extra else None
 
@@ -174,7 +178,9 @@ def looks_secret(v):
         return False                                  # путь, переменная, заглушка
     if "/" in v and len(v) < 30:
         return False                                  # путь к файлу секрета
-    return bool(re.search(r"\d", v)) or len(v) >= 16
+    if "(" in v or v.endswith("...") or "***" in v:
+        return False                                  # вызов метода, обрезано, замаскировано
+    return bool(re.search(r"\d", v)) or (len(v) >= 16 and v.isascii())
 
 unread, found = [], []
 for top in ("memory", "skills", "setup"):          # только то, что набор сам собрал
@@ -188,7 +194,7 @@ for top in ("memory", "skills", "setup"):          # только то, что �
             except OSError:
                 unread.append(p)
                 continue
-            if known.search(t) or (extra and extra.search(t)) or any(looks_secret(m.group(2)) for m in assign.finditer(t)):
+            if known.search(t) or (extra and extra.search(t)) or any(looks_secret(m.group(1)) and not public.search(m.group(0)) for m in assign.finditer(t)):
                 found.append(p)
 if unread:                                         # не проверен - не коммитить
     sys.exit("не читаются: " + ", ".join(unread[:5]))

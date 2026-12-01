@@ -66,9 +66,15 @@ chk "посторонний файл не закоммичен" '[[ -z "$(git -C
 chk "память лежит по проекту" '[[ -n "$(git -C $B ls-files "memory/*/db-note.md")" ]]'
 printf -- '---\nname: db-note\ndescription: db\n---\nбаза на db1, password: Hunter2xyz99\n' > $M/db-note.md
 printf -- '---\nname: path-note\ndescription: p\n---\ntoken: ~/.secrets/x, password=/root/secret/db\n' > $M/path-note.md
+printf -- '---\nname: ru-note\ndescription: r\n---\nпароль от базы: Hunter2SuperSecret\n' > $M/ru-note.md
+printf -- '---\nname: ru2-note\ndescription: r\n---\nтокен бота = 12345abcdeFGH\n' > $M/ru2-note.md
+printf -- '---\nname: ru-ok-note\ndescription: r\n---\nпароль от базы: ~/.secrets/db, ключ хоста SHA256:05RZwa1RNFMuabcdef12, ключевой параметр: значение\n' > $M/ru-ok-note.md
 $E memory-sync --no-push
 chk "пароль в заметке вырезан" '! git -C $B show HEAD:$(git -C $B ls-files "memory/*/MEMORY.md" | sed "s/MEMORY.md/db-note.md/") >/dev/null 2>&1'
 chk "пометка «был в истории»" 'grep -q "db-note.md - был в истории" $B/SECRETS-REMOVED.md'
+chk "русское «пароль от базы:» вырезано" '[[ -z "$(git -C $B ls-files "memory/*/ru-note.md")" ]] && grep -q "ru-note.md" $B/SECRETS-REMOVED.md'
+chk "русское «токен бота =» вырезано" '[[ -z "$(git -C $B ls-files "memory/*/ru2-note.md")" ]]'
+chk "русский путь к секрету и отпечаток ключа - не секрет" '[[ -n "$(git -C $B ls-files "memory/*/ru-ok-note.md")" ]]'
 chk "путь к секрету не считается секретом" '[[ -n "$(git -C $B ls-files "memory/*/path-note.md")" ]]'
 chk "свои файлы набора не ложно-секретны" '! grep -q "setup/\|skills/" $B/SECRETS-REMOVED.md'
 git init -q --bare $W/remote.git; tmp=$W/other; git init -q -b main $tmp; echo x > $tmp/x
@@ -255,10 +261,12 @@ chk "поиск работает по восстановленной памят�
 
 echo "== 11. обходы guard-bash, таймер, без flock и timeout, кривые данные"
 G=$H/.claude/hooks/guard-bash.py
-for c in "rm -r -f /" "rm --recursive --force /" "rm -Rf \$HOME/" "sed -n '1e rm -rf /' x" "git push origin +main" "git push --force-with-lease origin main"; do
+for c in "rm -r -f /" "rm --recursive --force /" "rm -Rf \$HOME/" "sed -n '1e rm -rf /' x" "git push origin +main" "git push --force-with-lease origin main" \
+         "cd / && rm -rf *" "cd ~; rm -rf .*" "rm -rf /home/user" "rm -rf /root" "rm -rf /etc" "git push -f origin HEAD:main"; do
   inp "$c" | python3 $G 2>/dev/null; chk "блок: $c" '[[ $? -eq 2 ]]'
 done
-for c in "rm -rf ./build" "git push origin main" "sed -n 1,5p f" "cat README.md"; do
+for c in "rm -rf ./build" "git push origin main" "sed -n 1,5p f" "cat README.md" \
+         "git push -f origin my-main-branch" "rm -rf /home/user/proj/dist" "cd /srv/app && rm -rf *" "cd / && ls"; do
   inp "$c" | python3 $G 2>/dev/null; chk "проходит: $c" '[[ $? -eq 0 ]]'
 done
 # под таймером PATH короткий: команды набора всё равно попадают в копию
