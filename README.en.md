@@ -184,7 +184,7 @@ a promise of stability: Claude Code's documentation makes no such promise anywhe
   from any scope (`~/.claude/settings.json`, `.claude/settings.json`, `.claude/settings.local.json`, policy);
   the value must be an absolute path or start with `~/`. The kit commands read it (`memory-lint --compat`
   shows where the directory came from), and the directory-name rule became a fallback rather than the only way.
-- **`CLAUDE_CONFIG_DIR`** and **`CLAUDE_CODE_PROJECT_DIR_NAME`** - documented variables for the projects base
+- **`CLAUDE_CONFIG_DIR`** and **`CLAUDE_CODE_PROJECT_DIR_NAME`** (honored only together with the first) - documented variables for the projects base
   directory and the project directory name. The kit reads them too.
 - **`autoMemoryEnabled`** and `CLAUDE_CODE_DISABLE_AUTO_MEMORY` switch auto memory off. When it is off the kit
   says so plainly: notes would land in files nobody loads.

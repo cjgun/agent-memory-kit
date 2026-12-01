@@ -67,7 +67,8 @@ def project_dir_name(path):
     иначе правило слага. Правило слага в документации описано для журналов сессий и для памяти
     отдельно не названо - поэтому явная настройка старше его."""
     name = os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME")
-    return name if name else slug(path)
+    # по документации переменная действует только вместе с CLAUDE_CONFIG_DIR, иначе игнорируется
+    return name if name and os.environ.get("CLAUDE_CONFIG_DIR") else slug(path)
 
 
 def settings_files(project=None):
@@ -76,12 +77,11 @@ def settings_files(project=None):
     Порядок как у самого Claude Code: policy, затем local проекта, project, user. Значение из
     project/local Claude Code принимает под тем же правилом доверия к рабочему каталогу, что хуки.
     """
-    home = os.path.expanduser("~")
     out = [("policy", "/etc/claude-code/managed-settings.json")]
     if project:
         out += [("local", os.path.join(project, ".claude", "settings.local.json")),
                 ("project", os.path.join(project, ".claude", "settings.json"))]
-    out.append(("user", os.path.join(home, ".claude", "settings.json")))
+    out.append(("user", os.path.join(config_dir(), "settings.json")))   # CLAUDE_CONFIG_DIR переносит и настройки
     return out
 
 

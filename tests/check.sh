@@ -587,8 +587,10 @@ H=$W/h24; mkdir -p $H/p $H/.claude; E=$(env_for $H)
 (cd $KIT && env -i HOME=$H PATH=$H/.local/bin:/usr/bin:/bin CLAUDE_CONFIG_DIR=$H/altconfig ./install.sh --project $H/p >/dev/null 2>&1)
 chk "CLAUDE_CONFIG_DIR: каталог проекта взят из другой базы" '[[ -f $H/altconfig/projects/$(echo $H/p | sed "s/[^A-Za-z0-9]/-/g")/memory/MEMORY.md ]]'
 H=$W/h25; mkdir -p $H/p; E=$(env_for $H)
+(cd $KIT && env -i HOME=$H PATH=$H/.local/bin:/usr/bin:/bin CLAUDE_CONFIG_DIR=$H/altconfig CLAUDE_CODE_PROJECT_DIR_NAME=shop ./install.sh --project $H/p >/dev/null 2>&1)
+chk "CLAUDE_CODE_PROJECT_DIR_NAME вместе с CLAUDE_CONFIG_DIR: имя каталога проекта задано переменной" '[[ -f $H/altconfig/projects/shop/memory/MEMORY.md ]]'
 (cd $KIT && env -i HOME=$H PATH=$H/.local/bin:/usr/bin:/bin CLAUDE_CODE_PROJECT_DIR_NAME=shop ./install.sh --project $H/p >/dev/null 2>&1)
-chk "CLAUDE_CODE_PROJECT_DIR_NAME: имя каталога проекта задано переменной" '[[ -f $H/.claude/projects/shop/memory/MEMORY.md ]]'
+chk "CLAUDE_CODE_PROJECT_DIR_NAME без CLAUDE_CONFIG_DIR не действует (как в документации)" '[[ ! -e $H/.claude/projects/shop ]]'
 # MEM_DIR старше настройки, autoMemoryEnabled=false предупреждает
 H=$W/h26; mkdir -p $H/p $H/.claude $H/manual; E=$(env_for $H)
 printf '{"autoMemoryDirectory": "~/custom-mem", "autoMemoryEnabled": false}\n' > $H/.claude/settings.json
