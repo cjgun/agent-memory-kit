@@ -20,5 +20,8 @@ jobs:
       - name: tests/check.sh
         run: |
           W="$(mktemp -d)"
-          ./tests/check.sh "$PWD" "$W" | tee "$W.log"
+          ./tests/check.sh "$PWD" "$W" 2>&1 | tee "$W.log" || true
+          # failed checks as annotations: visible on the run page without opening the log
+          grep "^  FAIL" "$W.log" | head -10 | sed 's/^  FAIL/::error::FAIL/' || true
+          echo "::notice::$(id -un), $(grep -c "^  FAIL" "$W.log") failed; $(tail -1 "$W.log")"
           grep -q "не прошло 0$" "$W.log"
