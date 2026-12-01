@@ -14,12 +14,14 @@ jobs:
       matrix:
         os: [ubuntu-22.04, ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0        # section 9 of the tests installs the first version from git history
       - name: versions
         run: python3 --version; git --version; rsync --version | head -1; bash --version | head -1
       - name: tests/check.sh
         run: |
-          W="$(mktemp -d)"
+          W="$RUNNER_TEMP/memkit-check"; mkdir -p "$W"    # a real path: on macOS mktemp gives a symlinked /var
           ./tests/check.sh "$PWD" "$W" 2>&1 | tee "$W.log" || true
           # failed checks as annotations: visible on the run page without opening the log
           grep "^  FAIL" "$W.log" | head -10 | sed 's/^  FAIL/::error::FAIL/' || true
