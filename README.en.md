@@ -50,7 +50,7 @@ time move to `~/.claude/skills-off` and stop spending context.
 
 ## Installation
 
-Requirements: Linux, Python 3.9+, git, rsync (flock if present). macOS is not supported and not tested.
+Requirements: Linux (tested in CI on Ubuntu 22.04 and 24.04), Python 3.9+, git, rsync; flock if present.
 Timers are systemd.
 
 ```bash

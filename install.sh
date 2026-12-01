@@ -46,6 +46,11 @@ for c in python3 git rsync; do
   command -v "$c" >/dev/null || { echo "нужен $c" >&2; exit 1; }
 done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || { echo "нужен python3 3.9+" >&2; exit 1; }
+# Набор проверяется только на Linux. На другой системе не отказываем (код общий для POSIX),
+# но и не обещаем: молчаливая поломка хуже строчки в stderr.
+if [[ "$(uname -s 2>/dev/null)" != Linux ]]; then
+  echo "agent-memory-kit: набор рассчитан на Linux и проверяется только там; на $(uname -s 2>/dev/null) не гарантируется" >&2
+fi
 
 BIN="$HOME/.local/bin"
 CL="$HOME/.claude"
@@ -144,7 +149,7 @@ fi
 if [[ -n "$OLDMEM" ]]; then
   if [[ $DRY -eq 0 ]]; then
     cp -p "$CFG_DIR/env" "$CFG_DIR/env.bak-$STAMP"
-    sed 's/^MEM_DIR=/# первая версия, больше не читается: MEM_DIR=/' "$CFG_DIR/env.bak-$STAMP" >"$CFG_DIR/env"   # не sed -i: на macOS он другой
+    sed 's/^MEM_DIR=/# первая версия, больше не читается: MEM_DIR=/' "$CFG_DIR/env.bak-$STAMP" >"$CFG_DIR/env"   # не sed -i: он по-разному понимает -i в разных сборках
     if [[ -f "$OLDMEM/MEMORY.md" ]] && ! grep -qxF -- "$OLDMEM" "$CFG_DIR/projects" 2>/dev/null; then
       add_line "$OLDMEM" "$CFG_DIR/projects"
     fi

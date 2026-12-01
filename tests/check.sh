@@ -554,4 +554,8 @@ oh=$(echo '{"prompt":"modem crash","session_id":"s20'$$$RANDOM'","cwd":"'$H/p'"}
 chk "хук без модуля говорит, чего нет" '[[ "$oh" == *"нет memkit_common.py"* ]]'
 mv $W/mc.keep $H/.local/bin/memkit_common.py
 
+echo "== 17. обещания в README: только Linux"
+chk "README и README.en не обещают macOS/Darwin/launchd/brew" '! grep -qiE "macos|darwin|launchd|homebrew|brew install" "$KIT/README.md" "$KIT/README.en.md"'
+chk "README называет Linux требованием" 'grep -q "Нужны: Linux" "$KIT/README.md" && grep -q "Requirements: Linux" "$KIT/README.en.md"'
+
 echo; echo "ИТОГ: прошло $pass, не прошло $fail"

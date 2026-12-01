@@ -16,12 +16,25 @@ jobs:
         with:
           fetch-depth: 0        # section 9 of the tests installs the first version from git history
       - name: versions
-        run: python3 --version; git --version; rsync --version | head -1; bash --version | head -1
+        run: |
+          python3 --version; git --version; rsync --version | head -3; bash --version | head -1
+          echo "bash: $(command -v bash) $(bash -c 'echo $BASH_VERSION')"
+          sed --version 2>&1 | head -1; date --version 2>&1 | head -1
       - name: tests/check.sh
         run: |
           W="$RUNNER_TEMP/memkit-check"; mkdir -p "$W"
           ./tests/check.sh "$PWD" "$W" 2>&1 | tee "$W.log" || true
-          # failed checks as annotations: visible on the run page without opening the log
-          grep "^  FAIL" "$W.log" | head -10 | sed 's/^  FAIL/::error::FAIL/' || true
+          # failed checks as annotations: visible on the run page without opening the log.
+          # Без head -10: иначе на странице видны только первые десять падений, остальные остаются
+          # в логе прогона - а он закрыт авторизацией и снаружи не читается.
+          grep "^  FAIL" "$W.log" | sed 's/^  FAIL/::error::FAIL/' || true
           echo "::notice::$(id -un), $(grep -c "^  FAIL" "$W.log") failed; $(tail -1 "$W.log")"
           grep -q "не прошло 0$" "$W.log"
+
+      - name: log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-log-${{ matrix.os }}
+          path: ${{ runner.temp }}/memkit-check.log
+          if-no-files-found: ignore

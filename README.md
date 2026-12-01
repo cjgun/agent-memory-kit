@@ -46,7 +46,8 @@ Claude Code сам загружает в каждую сессию файл `MEM
 
 ## Установка
 
-Нужны: Linux, Python 3.9+, git, rsync (flock - если есть). macOS не поддерживается и не проверяется. Таймеры - systemd.
+Нужны: Linux (проверяется в CI на Ubuntu 22.04 и 24.04), Python 3.9+, git, rsync; flock - если есть.
+Таймеры - systemd.
 
 ```bash
 git clone https://github.com/cjgun/agent-memory-kit.git
