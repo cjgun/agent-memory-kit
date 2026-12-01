@@ -1,0 +1,24 @@
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # macOS: only command compatibility was checked so far, a failure there is information, not a gate
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: versions
+        run: python3 --version; git --version; rsync --version | head -1; bash --version | head -1
+      - name: tests/check.sh
+        run: |
+          W="$(mktemp -d)"
+          ./tests/check.sh "$PWD" "$W" | tee "$W.log"
+          grep -q "не прошло 0$" "$W.log"

@@ -57,19 +57,19 @@ fi
 # Claude Code хранит авто-память проекта в ~/.claude/projects/<путь, где не буквы и цифры - дефисы>/memory
 # (та же функция slug, что в командах; sed не годится - зависит от локали и не знает обрезки)
 # Память Claude Code держит по корню git-репозитория (у подкаталога - корень, у worktree -
-# основной репозиторий; проверено на 2.1.332), вне git - по самому каталогу.
-MEMROOT="$(python3 - "$PROJECT" "$HERE/bin/memory-find" <<'PY'
-import os, re, sys
-src = open(sys.argv[2], encoding="utf-8").read()
-exec(re.search(r"def git_root\(d\):.*?\n(?=\n)", src, re.S).group(0))
+# основной репозиторий; проверено на 2.1.332 и 2.1.333), вне git - по самому каталогу.
+MEMROOT="$(python3 - "$PROJECT" "$HERE/bin" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+from memkit_common import git_root
 print(git_root(sys.argv[1]) or sys.argv[1])
 PY
 )"
 [[ -n "$MEMROOT" ]] || { echo "не определён корень проекта" >&2; exit 1; }
-SLUG="$(python3 - "$MEMROOT" "$HERE/bin/memory-find" <<'PY'
-import re, sys
-src = open(sys.argv[2], encoding="utf-8").read()
-exec(re.search(r"def slug\(path\):.*?\n(?=\n)", src, re.S).group(0))
+SLUG="$(python3 - "$MEMROOT" "$HERE/bin" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+from memkit_common import slug
 print(slug(sys.argv[1]))
 PY
 )"
@@ -306,6 +306,7 @@ if [[ ${#CHANGED[@]} -eq 0 ]]; then echo "Изменений нет."; else
 
 echo
 MEM_DIR="$MEM" python3 "$HERE/bin/memory-lint" || true   # своя версия, не стоящая в ~/.local/bin
+python3 "$HERE/bin/memory-lint" --compat || true           # версия Claude Code и правило имён каталогов
 echo
 echo "Готово. Дальше: откройте $MEM/MEMORY.md, впишите свои правила и области; память"
 echo "наполняется по ходу работы. Проверка после правок - memory-lint."

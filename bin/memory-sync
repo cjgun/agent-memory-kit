@@ -148,7 +148,7 @@ one_file "$HOME/.claude/CLAUDE.md" "$BRAIN/setup/CLAUDE.md"
 settings_copy "$HOME/.claude/settings.json" "$BRAIN/setup" settings
 mirror "$HOME/.claude/hooks" "$BRAIN/setup/hooks" --exclude='*.log'
 rm -rf "$BRAIN/setup/bin"; mkdir -p "$BRAIN/setup/bin"      # убранная команда уходит и из копии
-for c in memory-lint memory-find memory-stale memory-find-hook skills-rotate memory-sync; do
+for c in memory-lint memory-find memory-stale memory-find-hook skills-rotate memory-sync memkit_common.py; do
   if p=$(command -v "$c"); then cp -f "$p" "$BRAIN/setup/bin/$c" || fail "не скопирована команда $c"; fi
 done
 

@@ -521,4 +521,37 @@ chk "--remove-global-hooks убирает и PreCompact из общего settin
 $E memory-sync --no-push; rc=$?
 chk "хук PreCompact в копии: общий и проекта" '[[ $rc -eq 0 && -n "$(git -C $B ls-files setup/hooks/precompact-hint.sh)" && -n "$(git -C $B ls-files "setup/projects/*/hooks/precompact-hint.sh")" ]]'
 
+echo "== 16. общий модуль, английские окончания, сверка с Claude Code (--compat)"
+H=$W/h20; mkdir -p $H/p; E=$(env_for $H)
+(cd $KIT && $E ./install.sh --project $H/p > $W/inst20.txt 2>&1)
+M=$H/.claude/projects/$(echo $H/p | sed 's/[^A-Za-z0-9]/-/g')/memory
+printf -- '---\nname: modem-note\ndescription: spare modem and router in the rack\n---\nthe modem is configured\n' > $M/modem-note.md
+o1=$(cd $H/p && $E memory-find modems 2>&1); o2=$(cd $H/p && $E memory-find routers 2>&1); o3=$(cd $H/p && $E memory-find configuring 2>&1)
+chk "memory-find: modems находит modem, routers - router, configuring - configured" '[[ "$o1" == *modem-note* && "$o2" == *modem-note* && "$o3" == *modem-note* ]]'
+o=$(cd $H/p && $E memory-find mods 2>&1)
+chk "memory-find: короткое английское слово не режется (mods не находит modem)" '[[ "$o" != *modem-note* ]]'
+chk "модуль memkit_common.py стоит рядом с командами" '[[ -x $H/.local/bin/memkit_common.py ]]'
+chk "установщик показал сверку с Claude Code" 'grep -q "каталоги проектов: сессий Claude Code ещё нет" $W/inst20.txt'
+o=$(cd $H/p && $E memory-lint --compat 2>&1); rc=$?
+chk "--compat без сессий: код 0" '[[ $rc -eq 0 && "$o" == *"сверять не с чем"* ]]'
+mkdir -p $H/.claude/projects/-good; echo '{"type":"user","cwd":"/good"}' > $H/.claude/projects/-good/s.jsonl
+mkdir -p $H/.claude/projects/odd_name; printf 'not json\n{"type":"user","cwd":"/some/where"}\n' > $H/.claude/projects/odd_name/s.jsonl
+o=$(cd $H/p && $E memory-lint --compat 2>&1); rc=$?
+chk "--compat: один каталог по правилу, один нет - код 0, расхождение показано" '[[ $rc -eq 0 && "$o" == *"названо 1, иначе - 1"* && "$o" == *odd_name* ]]'
+mv $H/.claude/projects/-good $H/.claude/projects/good_renamed
+o=$(cd $H/p && $E memory-lint --compat 2>&1); rc=$?
+chk "--compat: ни один каталог не по правилу - код 1" '[[ $rc -eq 1 && "$o" == *"ПРАВИЛО ИМЁН НЕ СХОДИТСЯ"* ]]'
+mkdir -p $H/nomem; o=$(cd $H/nomem && $E memory-find modem 2>&1)
+chk "отказ «нет памяти» подсказывает про правило имён" '[[ "$o" == *"нет памяти"* && "$o" == *"memory-lint --compat"* ]]'
+mv $H/.claude/projects/good_renamed $H/.claude/projects/-good
+o=$(cd $H/nomem && $E memory-find modem 2>&1)
+chk "правило сходится - обычный отказ без подсказки" '[[ "$o" == *"нет памяти"* && "$o" != *"--compat"* ]]'
+$E memory-sync --no-push; chk "модуль идёт в копию setup/bin" '[[ -n "$(git -C $H/agent-brain ls-files setup/bin/memkit_common.py)" ]]'
+mv $H/.local/bin/memkit_common.py $W/mc.keep
+o=$(cd $H/p && $E memory-find modem 2>&1); rc=$?
+chk "без модуля - понятный отказ, а не Traceback" '[[ $rc -ne 0 && "$o" == *"нет memkit_common.py"* && "$o" != *Traceback* ]]'
+oh=$(echo '{"prompt":"modem crash","session_id":"s20'$$$RANDOM'","cwd":"'$H/p'"}' | $E memory-find-hook 2>&1)
+chk "хук без модуля говорит, чего нет" '[[ "$oh" == *"нет memkit_common.py"* ]]'
+mv $W/mc.keep $H/.local/bin/memkit_common.py
+
 echo; echo "ИТОГ: прошло $pass, не прошло $fail"

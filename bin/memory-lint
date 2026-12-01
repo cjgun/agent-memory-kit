@@ -18,103 +18,21 @@ area-*.md больше 8 КБ, общий абзац у двух заметок,
 
     memory-lint            проверка
     memory-lint --pairs    похожие пары заметок для сверки глазами (ничего не правит)
+    memory-lint --compat   версия Claude Code и сверка правила имён каталогов памяти
 """
 import os
 import re
 import sys
 
 
-def slug(path):
-    """Имя каталога проекта в ~/.claude/projects - как у Claude Code (проверено на 2.1.332):
-    каждая единица UTF-16, кроме латинских букв и цифр, - дефис; длиннее 200 - обрезка
-    и хеш пути (как String.hashCode в JS), в base36."""
-    u = path.encode("utf-16-le")
-    codes = [int.from_bytes(u[i:i + 2], "little") for i in range(0, len(u), 2)]
-    s = "".join(chr(c) if c < 128 and chr(c).isalnum() else "-" for c in codes)
-    if len(s) <= 200:
-        return s
-    h = 0
-    for c in codes:
-        h = (h * 31 + c) & 0xFFFFFFFF
-    h = abs(h - (1 << 32) if h >= 1 << 31 else h)
-    d, b36 = "0123456789abcdefghijklmnopqrstuvwxyz", ""
-    while True:
-        h, r = divmod(h, 36)
-        b36 = d[r] + b36
-        if not h:
-            break
-    return s[:200] + "-" + b36
+try:
+    from memkit_common import mem_dir, compat_report
+except ImportError:
+    sys.exit("%s: рядом нет memkit_common.py - переустановите набор: ./install.sh" % os.path.basename(sys.argv[0]))
 
 
-def git_root(d):
-    """Корень git для каталога - как его берёт Claude Code под память (проверено на 2.1.332):
-    у подкаталога - корень репозитория, у worktree - основной репозиторий. Не git - None."""
-    try:
-        import subprocess
-        r = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel", "--git-common-dir"],
-                           capture_output=True, text=True, timeout=3)
-        if r.returncode != 0:
-            return None
-        top, common = r.stdout.splitlines()[:2]
-    except Exception:
-        return None
-    common = os.path.realpath(os.path.join(d, common))
-    if os.path.basename(common) == ".git":
-        return os.path.dirname(common)
-    return os.path.realpath(top)
-
-
-def mem_dir(start=None, quiet=False):
-    """Каталог памяти текущего проекта.
-
-    MEM_DIR из окружения - если задан явно (нет там MEMORY.md - отказ, а не пустой ответ).
-    Иначе память Claude Code ~/.claude/projects/<слаг>/memory для первого из: start,
-    CLAUDE_PROJECT_DIR, текущий каталог - у которого есть MEMORY.md. Для каталога внутри
-    git сначала берётся корень репозитория (у worktree - основной репозиторий): так память
-    держит сам Claude Code; потом сам каталог (установки прошлых версий).
-    Общего каталога «на все проекты» нет: память одного проекта не попадает в другой.
-    Слаг (всё, кроме букв и цифр, - дефис) у project-alpha и project_alpha один и тот же:
-    install.sh пишет в память файл .project-path с каталогом проекта, и память
-    с чужим .project-path не берётся.
-    """
-    me = os.path.basename(sys.argv[0])
-    env = os.environ.get("MEM_DIR")
-    if env:
-        if os.path.isfile(os.path.join(env, "MEMORY.md")):
-            return env
-        if quiet:
-            return None
-        sys.exit("%s: MEM_DIR=%s - там нет MEMORY.md (неверный путь?)" % (me, env))
-    base = os.path.expanduser("~/.claude/projects")
-    cands = []
-    for d in (start, os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd()):
-        if not d:
-            continue
-        d = os.path.realpath(d)        # Claude Code берёт реальный путь (ссылка - по цели)
-        for x in (git_root(d), d):
-            if x and x not in cands:
-                cands.append(x)
-    other = None
-    for d in cands:
-        m = os.path.join(base, slug(d), "memory")
-        if not os.path.isfile(os.path.join(m, "MEMORY.md")):
-            continue
-        try:
-            owner = open(os.path.join(m, ".project-path"), encoding="utf-8").read().strip()
-        except OSError:
-            owner = ""
-        if owner and owner != d:
-            other = other or (d, owner)
-            continue
-        return m
-    if quiet:
-        return None
-    if other:
-        sys.exit("%s: память для %s занята проектом %s (Claude Code сводит оба пути к одному "
-                 "слагу) - переименуйте каталог или задайте MEM_DIR" % ((me,) + other))
-    sys.exit("%s: нет памяти для %s - запустите из каталога проекта, задайте MEM_DIR "
-             "или поставьте память: install.sh --project <каталог>" % (me, os.getcwd()))
-
+if "--compat" in sys.argv[1:]:        # работает и там, где память не нашлась
+    sys.exit(compat_report())
 
 MEM = mem_dir()
 LIMIT_KB = int(os.environ.get("MEM_LIMIT_KB", 15))
