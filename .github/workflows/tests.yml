@@ -7,12 +7,10 @@ jobs:
   check:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # macOS: only command compatibility was checked so far, a failure there is information, not a gate
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-latest, macos-latest]
+        os: [ubuntu-22.04, ubuntu-latest]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -21,7 +19,7 @@ jobs:
         run: python3 --version; git --version; rsync --version | head -1; bash --version | head -1
       - name: tests/check.sh
         run: |
-          W="$RUNNER_TEMP/memkit-check"; mkdir -p "$W"    # a real path: on macOS mktemp gives a symlinked /var
+          W="$RUNNER_TEMP/memkit-check"; mkdir -p "$W"
           ./tests/check.sh "$PWD" "$W" 2>&1 | tee "$W.log" || true
           # failed checks as annotations: visible on the run page without opening the log
           grep "^  FAIL" "$W.log" | head -10 | sed 's/^  FAIL/::error::FAIL/' || true

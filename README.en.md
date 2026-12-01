@@ -50,8 +50,8 @@ time move to `~/.claude/skills-off` and stop spending context.
 
 ## Installation
 
-Requirements: Linux or macOS, Python 3.9+, git, rsync (flock if present). On macOS the kit does not work yet:
-in GitHub Actions 32 of 189 checks fail there (2026-12-01), mostly `memory-sync` and the installer; on Ubuntu all pass; timers are systemd (Linux), on macOS use cron or launchd.
+Requirements: Linux, Python 3.9+, git, rsync (flock if present). macOS is not supported and not tested.
+Timers are systemd.
 
 ```bash
 git clone https://github.com/cjgun/agent-memory-kit.git
@@ -104,7 +104,7 @@ After installation:
    refuses and writes an error to the log (`~/.cache/agent-memory-kit/memory-sync.log`) instead of overwriting it.
 
 Testing the kit in a clean HOME: `tests/check.sh "$PWD" "$(mktemp -d)"`. The same checks run in
-GitHub Actions on every push (Ubuntu 22.04 and 24.04 are required; macOS is informational, a failure there does not fail the run).
+GitHub Actions on every push (Ubuntu 22.04 and 24.04).
 
 The functions shared by the commands (where Claude Code keeps a project's memory) live in
 `memkit_common.py` next to the commands in `~/.local/bin`; a command without it says the kit
