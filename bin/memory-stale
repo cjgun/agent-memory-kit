@@ -79,6 +79,8 @@ def broken_links():
 arg = sys.argv[1] if len(sys.argv) > 1 else ""
 if arg in ("-h", "--help"):
     print(__doc__)
+elif arg.startswith("-") or len(sys.argv) > 2:
+    sys.exit("memory-stale: неверные аргументы; memory-stale [ОБЛАСТЬ] или --help")
 elif arg:
     name = arg if arg.startswith("area-") else "area-" + arg
     base_ = name[:-3] if name.endswith(".md") else name     # area-web и area-web-*, но не area-webshop

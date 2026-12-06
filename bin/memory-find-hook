@@ -30,6 +30,13 @@ STOP = {"этот", "эта", "это", "который", "когда", "что�
 
 
 def main():
+    if set(sys.argv[1:]) & {"-h", "--help"}:
+        print(__doc__)
+        return 0
+    bad = [x for x in sys.argv[1:] if x != "--test"]
+    if bad:
+        print("memory-find-hook: неизвестный ключ %s (есть --test, --help)" % bad[0], file=sys.stderr)
+        return 2
     test = "--test" in sys.argv
     try:
         d = json.load(sys.stdin)

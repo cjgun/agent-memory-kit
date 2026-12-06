@@ -46,7 +46,13 @@ BRAIN="${BRAIN_DIR:-$HOME/agent-brain}"
 REMOTES="${BRAIN_REMOTES:-}"
 LOG="${BRAIN_LOG:-$HOME/.cache/agent-memory-kit/memory-sync.log}"
 PUSH=1
-[[ "${1:-}" == "--no-push" ]] && PUSH=0
+for a in "$@"; do
+  case "$a" in
+    --no-push) PUSH=0 ;;
+    -h|--help) sed -n '2,/^set -uo/{/^set -uo/d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
+    *) echo "memory-sync: неизвестный ключ $a (есть --no-push, --help)" >&2; exit 2 ;;
+  esac
+done
 
 mkdir -p "$(dirname "$LOG")" "$BRAIN"
 log() { echo "$(now) $*" >>"$LOG"; }
@@ -96,14 +102,26 @@ settings_copy() {
   fi
 }
 if [[ -f "$PROJECTS" ]]; then
-  keep=()
+  keep=(); kept=()
   while IFS= read -r mem || [[ -n "$mem" ]]; do       # и последняя строка без перевода строки
     [[ -z "$mem" || "$mem" == \#* ]] && continue
     name="$(basename "$(dirname "$mem")")"          # слаг проекта Claude Code
-    if printf '%s\n' "${keep[@]+"${keep[@]}"}" | grep -qxF -- "$name"; then
+    if printf '%s\n' "${kept[@]+"${kept[@]}"}" | grep -qxF -- "$mem"; then
       log "повтор каталога памяти в списке, пропуск: $mem"; continue
     fi
-    keep+=("$name")
+    if printf '%s\n' "${keep[@]+"${keep[@]}"}" | grep -qxF -- "$name"; then
+      # у двух разных каталогов памяти совпало имя родителя (бывает с autoMemoryDirectory):
+      # молча пропустить нельзя - вторая память не попадёт в копию вообще
+      stamp="$(python3 -c 'import hashlib,sys; print(hashlib.sha1(sys.argv[1].encode()).hexdigest()[:6])' "$mem")"
+      taken="$name-$stamp"; i=1
+      while printf '%s\n' "${keep[@]+"${keep[@]}"}" | grep -qxF -- "$taken"; do
+        i=$((i+1)); taken="$name-$stamp-$i"
+      done
+      echo "memory-sync: две памяти с именем $name - в копии $name и $taken ($mem)" >&2
+      log "имя $name занято другой памятью, взято $taken: $mem"
+      name="$taken"
+    fi
+    keep+=("$name"); kept+=("$mem")
     if [[ ! -f "$mem/MEMORY.md" ]]; then
       # память из списка пропала (удалён MEMORY.md, не смонтирован диск): прежняя копия
       # остаётся как была, прогон заканчивается кодом 1. Проект снят - уберите строку из списка.
@@ -129,12 +147,21 @@ if [[ -f "$PROJECTS" ]]; then
       rm -rf -- "$ps"
     fi
   done <"$PROJECTS"
-  # всё, чего нет в списке (убранный проект, плоские файлы первой версии) - убрать из копии
+  # всё, чего нет в списке (убранный проект, плоские файлы первой версии) - убрать из копии.
+  # Пустой список при непустой копии - скорее испорченный файл, чем снятые проекты:
+  # копию не стираем, прогон заканчивается кодом 1.
   shopt -s nullglob dotglob
-  for d in "$BRAIN"/memory/* "$BRAIN"/setup/projects/*; do
-    n="$(basename "$d")"
-    printf '%s\n' "${keep[@]+"${keep[@]}"}" | grep -qxF -- "$n" || rm -rf -- "$d"
-  done
+  old=("$BRAIN"/memory/*)
+  if [[ ${#keep[@]} -eq 0 && ${#old[@]} -gt 0 ]]; then
+    log "ОШИБКА: в $PROJECTS нет ни одной памяти, а в копии ${#old[@]} - копию не стираю; проекты сняты - удалите $BRAIN/memory руками"
+    echo "memory-sync: пустой список $PROJECTS при непустой копии - копия не тронута" >&2
+    SOFT=1
+  else
+    for d in "$BRAIN"/memory/* "$BRAIN"/setup/projects/*; do
+      n="$(basename "$d")"
+      printf '%s\n' "${keep[@]+"${keep[@]}"}" | grep -qxF -- "$n" || rm -rf -- "$d"
+    done
+  fi
   shopt -u nullglob dotglob
 else
   log "нет $PROJECTS: память не собирается (запустите install.sh)"
@@ -169,19 +196,29 @@ known = re.compile(
 # heredoc с ней внутри $(...) - скрипт падает с syntax error ещё до запуска. В регекспе - \x60.
 assign = re.compile(r"(?i)(?<![a-zа-яё])(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?"
                     r"|(?:пароль|токен|секрет|ключ|пин(?:-код)?)(?![а-яё]))"
+                    r"((?:[_-][a-z0-9]+)*)"
                     r"(?:[ \t]+[^\s:=\"'\x60]{1,20}){0,3}"
-                    r"[\"']?[ \t]*[:=][ \t]*[\"'\x60]?([^\s\"'\x60,;)]{8,})")
+                    r"[\"']?[ \t]*[:=][ \t]*[\"'\x60]?(?P<v>[^\s\"'\x60,;]{8,})")
 public = re.compile(r"(?i)sha\d+|md5|отпечат|fingerprint")   # отпечаток ключа - не секрет
 extra = os.environ.get("SECRET_RX_EXTRA")
 extra = re.compile(extra) if extra else None
 
-def looks_secret(v):
-    if v[0] in "/~$<{%[(" or v.lower() in ("none", "null", "changeme", "example"):
-        return False                                  # путь, переменная, заглушка
-    if "/" in v and len(v) < 30:
+def looks_secret(m):
+    v, suffix = m.group("v"), m.group(1)
+    if v.lower() in ("none", "null", "changeme", "example"):
+        return False                                  # заглушка
+    if re.match(r"\$(\{|[A-Z_][A-Z0-9_]*$)|[<{%\[]", v):
+        return False                                  # переменная, подстановка шаблона
+    if re.match(r"[a-z][a-z0-9+.-]*://", v, re.I):
+        return False                                  # адрес; пароль внутри адреса ловит known
+    if v.startswith(("/", "~", "./", "../")) or ("/" in v and re.search(r"\.[a-z0-9]{1,5}$", v, re.I)):
         return False                                  # путь к файлу секрета
-    if "(" in v or v.endswith("...") or "***" in v:
-        return False                                  # вызов метода, обрезано, замаскировано
+    if re.match(r"[\w.]+\(", v) or v.endswith("...") or "***" in v:
+        return False                                  # вызов функции, обрезано, замаскировано
+    if not re.search(r"\d", v) and re.fullmatch(r"[a-z]+(-[a-z]+)+", v):
+        return False                                  # слова через дефис: authentication-flow-explained
+    if suffix and v.isdigit():
+        return False                                  # token_count = 16000000, key_id = 12345678
     return bool(re.search(r"\d", v)) or (len(v) >= 16 and v.isascii())
 
 unread, found = [], []
@@ -196,7 +233,7 @@ for top in ("memory", "skills", "setup"):          # только то, что �
             except OSError:
                 unread.append(p)
                 continue
-            if known.search(t) or (extra and extra.search(t)) or any(looks_secret(m.group(1)) and not public.search(m.group(0)) for m in assign.finditer(t)):
+            if known.search(t) or (extra and extra.search(t)) or any(looks_secret(m) and not public.search(m.group(0)[:m.start("v") - m.start(0)]) for m in assign.finditer(t)):
                 found.append(p)
 if unread:                                         # не проверен - не коммитить
     sys.exit("не читаются: " + ", ".join(unread[:5]))
@@ -236,7 +273,16 @@ git -C "$BRAIN" add -A -- "${paths[@]}" 2>>"$LOG" || fail "git add не прош
 # Коммит - только по своим путям: посторонний файл, уже лежащий в индексе, в него не попадёт.
 stray=$(git -C "$BRAIN" diff --cached --name-only -- . "${paths[@]/#/:!}")
 [[ -n "$stray" ]] && log "в индексе посторонние файлы, не коммичу их: $(tr '\n' ' ' <<<"$stray")"
-if ! git -C "$BRAIN" diff --cached --quiet -- "${paths[@]}"; then
+# Пустой каталог из своих (нет хуков, команд и CLAUDE.md - одна память) на диске есть, а в git ему
+# нечего сказать: commit на такой путь отвечает «pathspec did not match» и не коммитит ничего.
+known=()
+for p in "${paths[@]}"; do
+  if [[ -n "$(git -C "$BRAIN" ls-files -- "$p" | head -1)" || -n "$(git -C "$BRAIN" diff --cached --name-only -- "$p" | head -1)" ]]; then
+    known+=("$p")
+  fi
+done
+paths=(${known[@]+"${known[@]}"})
+if [[ ${#paths[@]} -gt 0 ]] && ! git -C "$BRAIN" diff --cached --quiet -- "${paths[@]}"; then
   n=$(git -C "$BRAIN" diff --cached --name-only -- "${paths[@]}" | wc -l)
   git -C "$BRAIN" -c user.name="${BRAIN_AUTHOR:-memory-sync}" -c user.email=memory-sync@localhost \
       commit -qm "${BRAIN_MSG:-Авто: $n файл(ов)}" -- "${paths[@]}" 2>>"$LOG" || fail "git commit не прошёл"

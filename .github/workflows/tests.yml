@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-latest]
+        os: [ubuntu-22.04, ubuntu-24.04]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -23,13 +23,17 @@ jobs:
       - name: tests/check.sh
         run: |
           W="$RUNNER_TEMP/memkit-check"; mkdir -p "$W"
-          ./tests/check.sh "$PWD" "$W" 2>&1 | tee "$W.log" || true
+          set +e
+          ./tests/check.sh "$PWD" "$W" 2>&1 | tee "$W.log"
+          rc=${PIPESTATUS[0]}       # код самого tests/check.sh, а не tee
+          set -e
           # failed checks as annotations: visible on the run page without opening the log.
           # Без head -10: иначе на странице видны только первые десять падений, остальные остаются
           # в логе прогона - а он закрыт авторизацией и снаружи не читается.
           grep "^  FAIL" "$W.log" | sed 's/^  FAIL/::error::FAIL/' || true
           echo "::notice::$(id -un), $(grep -c "^  FAIL" "$W.log") failed; $(tail -1 "$W.log")"
-          grep -q "не прошло 0$" "$W.log"
+          echo "tests/check.sh: код выхода $rc"
+          exit $rc                  # провал виден и как красный прогон, и как аннотации выше
 
       - name: log
         if: always()

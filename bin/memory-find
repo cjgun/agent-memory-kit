@@ -130,7 +130,10 @@ def search(words):
 def selftest():
     notes = sorted(MEM.glob("*.md"))
     probe = next((p.stem for p in notes if not p.name.startswith(("MEMORY", "area-", "open-"))), None)
-    ok = (probe is None or bool(search([probe]))) and not search(["zzqqxx-takogo-net"])
+    if probe is None:                      # без заметки поиск проверить нечем - это не OK
+        print("selftest FAIL: в %s нет ни одной заметки для пробы" % MEM)
+        return 1
+    ok = bool(search([probe])) and not search(["zzqqxx-takogo-net"])
     print("selftest", "OK" if ok else "FAIL")
     return 0 if ok else 1
 
@@ -140,8 +143,15 @@ def main():
     if not a:
         print(__doc__)
         return 2
+    if a[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
     if a == ["--selftest"]:
         return selftest()
+    bad = [x for x in a if x.startswith("--")]
+    if bad:
+        print("memory-find: неизвестный ключ %s (есть --selftest, --help)" % bad[0], file=sys.stderr)
+        return 2
     r = search(a)
     ot = open_items(patterns(a))           # совпадение только в открытом - тоже находка
     if not r and not ot:

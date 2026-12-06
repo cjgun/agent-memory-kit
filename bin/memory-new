@@ -13,7 +13,9 @@
 
 ИМЯ - имя файла без .md: строчные латинские буквы, цифры, дефис.
 --type: user | feedback | project | reference.
---area: файл индекса области (area-*.md) или MEMORY (строка пойдёт в MEMORY.md).
+--area: область - web, area-web или area-web.md (индекс area-web.md), либо MEMORY
+        (строка пойдёт в MEMORY.md).
+--hook: зачем открывать заметку - пойдёт в строку индекса после названия (по желанию).
 --verified ГГГГ-ММ-ДД: факт сверен командой в этот день (сегодня - `--verified today`).
 Заметка с таким именем уже есть, нет индекса, пустой текст - отказ, ничего не записано.
 """
@@ -31,10 +33,25 @@ except ImportError:
     sys.exit("%s: рядом нет memkit_common.py - переустановите набор: ./install.sh" % os.path.basename(sys.argv[0]))
 
 
+class Parser(argparse.ArgumentParser):
+    """Сообщения по-русски: стандартные тексты argparse - английские."""
+    def error(self, message):
+        message = (message.replace("the following arguments are required", "не заданы обязательные")
+                   .replace("unrecognized arguments", "неизвестные аргументы")
+                   .replace("invalid choice", "недопустимое значение")
+                   .replace("choose from", "выберите из")
+                   .replace("expected one argument", "нужно значение")
+                   .replace("argument ", "ключ "))
+        print("memory-new: %s\nсправка: memory-new --help" % message, file=sys.stderr)
+        sys.exit(2)
+
+
 def main():
-    ap = argparse.ArgumentParser(prog="memory-new", description="Новая заметка памяти одной командой",
-                                 epilog="Текст заметки - со stdin.")
-    ap.add_argument("name")
+    if set(sys.argv[1:]) & {"-h", "--help"}:
+        print(__doc__)
+        return 0
+    ap = Parser(prog="memory-new", add_help=False)
+    ap.add_argument("name", metavar="ИМЯ")
     ap.add_argument("--desc", required=True)
     ap.add_argument("--type", required=True, choices=["user", "feedback", "project", "reference"])
     ap.add_argument("--area", required=True)
@@ -68,7 +85,7 @@ def main():
     path = os.path.join(mem, a.name + ".md")
     area = re.sub(r"\.md$", "", os.path.basename(a.area))
     if area != "MEMORY" and not area.startswith("area-"):
-        sys.exit("%s: --area - файл индекса area-*.md или MEMORY, а не %s" % (me, a.area))
+        area = "area-" + area                  # --area web = area-web.md
     index = os.path.join(mem, area + ".md")
     if os.path.exists(path):
         sys.exit("%s: заметка уже есть, правьте её: %s" % (me, path))
@@ -97,8 +114,13 @@ def main():
     lint = os.path.join(os.path.dirname(os.path.realpath(__file__)), "memory-lint")
     if os.path.exists(lint):
         r = subprocess.run([sys.executable, lint], capture_output=True, text=True, env=dict(os.environ, MEM_DIR=mem))
-        keep = [l for l in r.stdout.splitlines() if a.name in l or "ЗАМЕЧАНИЯ" in l or "замечаний нет" in l]
-        print("\n".join(keep[-4:]))
+        mine = [l for l in r.stdout.splitlines() if a.name in l]
+        if mine:                               # замечания по самой заметке - с заголовком
+            print("ЗАМЕЧАНИЯ:\n" + "\n".join(mine[-4:]))
+        elif r.returncode == 0:
+            print("замечаний нет")
+        else:
+            print("по новой заметке замечаний нет; общие - memory-lint")
     return 0
 
 

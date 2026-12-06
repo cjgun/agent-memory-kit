@@ -31,6 +31,12 @@ except ImportError:
     sys.exit("%s: рядом нет memkit_common.py - переустановите набор: ./install.sh" % os.path.basename(sys.argv[0]))
 
 
+if set(sys.argv[1:]) & {"-h", "--help"}:
+    print(__doc__)
+    sys.exit(0)
+_bad = [a for a in sys.argv[1:] if a not in ("--compat", "--pairs")]
+if _bad:
+    sys.exit("memory-lint: неизвестный ключ %s (есть --compat, --pairs, --help)" % _bad[0])
 if "--compat" in sys.argv[1:]:        # работает и там, где память не нашлась
     sys.exit(compat_report())
 

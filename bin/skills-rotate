@@ -8,7 +8,7 @@
 (Read, Grep, Glob или cat/sed в Bash), по журналам сессий
 ~/.claude/projects/**/*.jsonl. Новый или возвращённый навык получает N дней льготы.
 
-    skills-rotate              вхолостую: показать, что уберётся
+    skills-rotate              вхолостую: показать, что уберётся (ничего не пишет)
     skills-rotate --apply      перенести и обновить skills-off/INDEX.md
     skills-rotate --back ИМЯ   вернуть навык в список
 Срок - переменная SKILLS_DAYS (по умолчанию 14).
@@ -98,6 +98,7 @@ def skills_in(line):
 
 
 def write_index():
+    os.makedirs(OFF, exist_ok=True)
     rows = ["- %s - %s" % (n, desc(OFF, n)) for n in names(OFF)]
     open(OFF + "/INDEX.md", "w", encoding="utf-8").write(
         "# Навыки вне списка сессии (skills-rotate, %d дней)\n\n"
@@ -109,7 +110,11 @@ def main():
     if "-h" in sys.argv or "--help" in sys.argv:
         print(__doc__)
         return 0
-    os.makedirs(OFF, exist_ok=True)
+    args = sys.argv[1:]
+    if args[:1] == ["--back"] and len(args) == 2:
+        pass
+    elif args not in ([], ["--apply"]):
+        sys.exit("skills-rotate: неверные ключи %s; есть --apply, --back ИМЯ, --help" % " ".join(args))
     try:
         st = json.load(open(STATE)) if os.path.exists(STATE) else {"seen": {}}
         if not isinstance(st, dict) or not isinstance(st.setdefault("seen", {}), dict):
@@ -120,6 +125,7 @@ def main():
     seen = st["seen"]
 
     def save():
+        os.makedirs(OFF, exist_ok=True)
         json.dump(st, open(STATE, "w"), ensure_ascii=False, indent=1)
 
     if "--back" in sys.argv:
@@ -174,7 +180,7 @@ def main():
             moved += 1
         write_index()
         print("%s перенесено %d, в списке %d, вне списка %d" % (today, moved, len(names(ON)), len(names(OFF))))
-    save()
+        save()                              # вхолостую не пишем ничего: ни состояния, ни каталога
     return 0
 
 

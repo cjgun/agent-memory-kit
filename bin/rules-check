@@ -223,7 +223,9 @@ def is_memory_write(block):
         cmd = str(inp.get("command", ""))
         if re.search(r"\bmemory-new\b", cmd) or re.search(r"\brules-check\s+--nothing-to-save\b", cmd):
             return True
-        return any(m in cmd for m in MARKS) and WRITE_OP.search(cmd) is not None
+        # перенаправление в /dev/null и слияние потоков (2>&1) - не запись в файл
+        bare = re.sub(r"\d*&?>>?\s*(/dev/null\b|&\d)", " ", cmd)
+        return any(m in cmd for m in MARKS) and WRITE_OP.search(bare) is not None
     return False
 
 
@@ -355,6 +357,9 @@ def selftest():
 def main():
     global LOG
     a = sys.argv[1:]
+    if a[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
     if a[:1] == ["--selftest"]:
         LOG = os.devnull
         with open(os.devnull, "w") as null:
@@ -376,8 +381,9 @@ def main():
     if a[:1] == ["--unsaved"]:
         try:
             print(unsaved(a[1]))
-        except Exception:
+        except Exception as e:
             print("?")
+            print("rules-check --unsaved: %s не прочитан (%s)" % (a[1] if len(a) > 1 else "журнал не указан", e.__class__.__name__), file=sys.stderr)
         return 0
     if a[:1] == ["--nothing-to-save"]:
         if len(a) < 2 or not a[1].strip():

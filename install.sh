@@ -37,7 +37,7 @@ while [[ $# -gt 0 ]]; do
     --force) FORCE=1; shift ;;
     --dry-run) DRY=1; shift ;;
     --remove-global-hooks) RMGLOBAL=1; shift ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
     *) echo "неизвестный ключ: $1" >&2; exit 2 ;;
   esac
 done
@@ -79,10 +79,11 @@ import sys
 sys.path.insert(0, sys.argv[2])
 from memkit_common import memory_dir_plan
 p = memory_dir_plan(sys.argv[1])
-print("\t".join([p["dir"], p["source"], p["file"] or "", (p["note"] or "").replace("\t", " ")]))
+# разделитель \x1f, а не таб: таб - пробельный для IFS, пустые поля схлопнулись бы
+print("\x1f".join([p["dir"], p["source"], p["file"] or "", (p["note"] or "").replace("\x1f", " ")]))
 PY
 )"
-IFS=$'\t' read -r MEM MEMSOURCE MEMFILE MEMNOTE <<<"$PLAN"
+IFS=$'\x1f' read -r MEM MEMSOURCE MEMFILE MEMNOTE <<<"$PLAN"
 [[ -n "$MEM" ]] || { echo "не вычислен каталог памяти проекта" >&2; exit 1; }
 CFG_DIR="$HOME/.config/agent-memory-kit"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -100,6 +101,10 @@ case "$MEMSOURCE" in
   *)                   say "каталог памяти: по правилу имени каталога проекта (слаг)" ;;
 esac
 [[ -n "$MEMNOTE" ]] && say "  внимание: $MEMNOTE"
+if [[ "$SCOPE" == "$CL" ]]; then
+  say "без --project: память - для домашнего каталога ($PROJECT) как проекта, хуки - для всех проектов;"
+  say "  память своего проекта: ./install.sh --project <каталог проекта>"
+fi
 # add_line СТРОКА ФАЙЛ: дописать строкой, даже если в конце файла нет перевода строки
 add_line() { [[ -s "$2" && -n "$(tail -c1 "$2")" ]] && echo >>"$2"; printf '%s\n' "$1" >>"$2"; }
 
@@ -335,7 +340,8 @@ if [[ ${#CHANGED[@]} -eq 0 ]]; then echo "Изменений нет."; else
 
 echo
 MEM_DIR="$MEM" python3 "$HERE/bin/memory-lint" || true   # своя версия, не стоящая в ~/.local/bin
-python3 "$HERE/bin/memory-lint" --compat || true           # версия Claude Code и правило имён каталогов
+# версия Claude Code и правило имён каталогов - для поставленного проекта, а не для каталога запуска
+(cd "$MEMROOT" && python3 "$HERE/bin/memory-lint" --compat) || true
 echo
 echo "Готово. Дальше: откройте $MEM/MEMORY.md, впишите свои правила и области; память"
 echo "наполняется по ходу работы. Проверка после правок - memory-lint."

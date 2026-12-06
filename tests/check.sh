@@ -4,6 +4,14 @@
 KIT="$(cd "$1" && pwd)"; mkdir -p "$2"; W="$(cd "$2" && pwd)"
 [[ "$W" == *" "* ]] && { echo "рабочий каталог - без пробелов (пробелы в пути проверяет раздел 7)" >&2; exit 2; }
 export GUARD_LOG="$W/guard-test.log"   # иначе хук писал бы в настоящий ~/.cache запускающего
+
+# без этих программ проверки ничего не значат - останавливаемся сразу, а не считаем провалы
+miss=()
+for c in rsync python3 git; do command -v "$c" >/dev/null 2>&1 || miss+=("$c"); done
+if [[ ${#miss[@]} -gt 0 ]]; then
+  echo "check.sh: нет ${miss[*]} - проверки не запускались (Ubuntu: sudo apt-get install ${miss[*]})" >&2
+  exit 2
+fi
 pass=0; fail=0
 ok()  { echo "  OK   $*"; pass=$((pass+1)); }
 bad() { echo "  FAIL $*"; fail=$((fail+1)); }
@@ -40,7 +48,7 @@ chk "предупреждение о пропуске" 'grep -q "ПРОПУСК:
 chk "--project: хуки в settings.local.json проекта" 'grep -q guard-bash $H/p/.claude/settings.local.json'
 chk "--project: ~/.claude/settings.json не создан" '[[ ! -e $H/.claude/settings.json ]]'
 (cd $KIT && $E ./install.sh --project $H/p --force >/dev/null 2>&1)
-chk "--force: замена с копией .bak" 'grep -q agent-memory-kit $H/.local/bin/memory-lint 2>/dev/null || ! grep -qx "# my own" $H/.local/bin/memory-lint; ls $H/.local/bin/memory-lint.bak-* >/dev/null 2>&1'
+chk "--force: замена с копией .bak" '! grep -qx "# my own" $H/.local/bin/memory-lint && grep -qx "# my own" $H/.local/bin/memory-lint.bak-*'
 
 echo "== 3. --dry-run и повтор"
 H=$W/h3; mkdir -p $H; E=$(env_for $H)
@@ -70,7 +78,7 @@ printf -- '---\nname: ru-note\ndescription: r\n---\nпароль от базы: 
 printf -- '---\nname: ru2-note\ndescription: r\n---\nтокен бота = 12345abcdeFGH\n' > $M/ru2-note.md
 printf -- '---\nname: ru-ok-note\ndescription: r\n---\nпароль от базы: ~/.secrets/db, ключ хоста SHA256:05RZwa1RNFMuabcdef12, ключевой параметр: значение\n' > $M/ru-ok-note.md
 $E memory-sync --no-push
-chk "пароль в заметке вырезан" '! git -C $B show HEAD:$(git -C $B ls-files "memory/*/MEMORY.md" | sed "s/MEMORY.md/db-note.md/") >/dev/null 2>&1'
+chk "пароль в заметке вырезан" 'git -C $B rev-parse -q --verify HEAD >/dev/null && ! git -C $B show HEAD:$(git -C $B ls-files "memory/*/MEMORY.md" | sed "s/MEMORY.md/db-note.md/") >/dev/null 2>&1'
 chk "пометка «был в истории»" 'grep -q "db-note.md - был в истории" $B/SECRETS-REMOVED.md'
 chk "русское «пароль от базы:» вырезано" '[[ -z "$(git -C $B ls-files "memory/*/ru-note.md")" ]] && grep -q "ru-note.md" $B/SECRETS-REMOVED.md'
 chk "русское «токен бота =» вырезано" '[[ -z "$(git -C $B ls-files "memory/*/ru2-note.md")" ]]'
@@ -152,7 +160,7 @@ chk "сбой проверки секретов: пароль не в git" '[[ -
 echo staged > $B/stray-staged.txt; git -C $B add stray-staged.txt
 echo "password: Hunter2xyz99" > $B/private.txt
 $E memory-sync --no-push
-chk "посторонний файл из индекса не закоммичен" '[[ -z "$(git -C $B ls-tree -r --name-only HEAD stray-staged.txt)" ]]'
+chk "посторонний файл из индекса не закоммичен" 'git -C $B rev-parse -q --verify HEAD >/dev/null && [[ -z "$(git -C $B ls-tree -r --name-only HEAD stray-staged.txt)" ]]'
 chk "посторонний файл с паролем не удалён с диска" '[[ -f $B/private.txt ]]'
 chk "пароль из памяти вырезан и при посторонних файлах" '[[ -z "$(git -C $B ls-tree -r --name-only HEAD | grep pw-note)" ]]'
 
@@ -292,10 +300,10 @@ head -c 3000000 /dev/urandom > $H/.claude/skills/own-skill/blob.bin
 o=$(cd $H && $E memory-find beaver 2>&1); rc=$?
 chk "memory-find на CRLF/BOM и без frontmatter не падает" '[[ $rc -eq 0 && "$o" != *Traceback* ]]'
 o=$(cd $H && $E memory-lint 2>&1)
-chk "memory-lint на кривых заметках не падает" '[[ "$o" != *Traceback* ]]'
+chk "memory-lint на кривых заметках не падает" '[[ -n "$o" && "$o" != *Traceback* ]]'
 echo "{broken" > $H/.claude/skills-off/skills-rotate.json 2>/dev/null || { mkdir -p $H/.claude/skills-off; echo "{broken" > $H/.claude/skills-off/skills-rotate.json; }
 o=$($E skills-rotate 2>&1); rc=$?
-chk "skills-rotate: битое состояние - понятная ошибка, не Traceback" '[[ "$o" != *Traceback* ]]'
+chk "skills-rotate: битое состояние - понятная ошибка, не Traceback" '[[ $rc -ne 0 && "$o" == *"не читается"* && "$o" != *Traceback* ]]'
 echo '{"seen":{}}' > $H/.claude/skills-off/skills-rotate.json
 o=$($E skills-rotate --back no-such 2>&1); rc1=$?; o2=$($E skills-rotate --back ../../etc 2>&1); rc2=$?
 chk "skills-rotate --back: нет навыка и ../ - отказ без Traceback" '[[ $rc1 -ne 0 && $rc2 -ne 0 && "$o$o2" != *Traceback* ]]'
@@ -359,12 +367,12 @@ printf -- '---\nname: w\ndescription: w\n---\n' > $M/area-web.md; printf -- '---
 printf -- '---\nname: bad\ndescription: b\nmetadata:\n  verified: 2026-11-31\n---\n' > $M/bad-date.md; echo '- [bad](bad-date.md) - b' >> $M/area-web.md
 o=$(cd $H/x && $EC memory-stale web 2>&1)
 chk "memory-stale web не берёт area-webshop" '[[ "$o" != *webshop* ]]'
-chk "memory-stale: опечатка в дате не роняет отчёт" '[[ "$o" != *Traceback* ]]'
+chk "memory-stale: опечатка в дате не роняет отчёт" '[[ "$o" == *bad-date* && "$o" != *Traceback* ]]'
 echo '{"база": "postgres"}' > $M/_aliases.json; o1=$(cd $H/x && $EC memory-find база 2>&1)
 echo '["x"]' > $M/_aliases.json; o2=$(cd $H/x && $EC memory-find база 2>&1)
-chk "_aliases.json неверного вида не роняет поиск" '[[ "$o1$o2" != *Traceback* ]]'
+chk "_aliases.json неверного вида не роняет поиск" '[[ -n "$o1" && -n "$o2" && "$o1$o2" != *Traceback* ]]'
 mkdir -p $H/.claude/projects/z; echo '{"type":"assistant","timestamp":"2026-11-30T10:00:00Z","message":"tool_use"}' > $H/.claude/projects/z/s.jsonl
-o=$($EC skills-rotate 2>&1); chk "skills-rotate: message строкой не роняет прогон" '[[ "$o" != *Traceback* ]]'
+o=$($EC skills-rotate 2>&1); chk "skills-rotate: message строкой не роняет прогон" '[[ "$o" == *"убрать ("* && "$o" != *Traceback* ]]'
 mkdir -p $H/.claude/skills/dup $H/.claude/skills-off/dup
 for d in $H/.claude/skills/dup $H/.claude/skills-off/dup; do printf -- '---\nname: dup\ndescription: x\n---\n' > $d/SKILL.md; done
 o=$(SKILLS_DAYS=0 $EC skills-rotate --apply 2>&1 | tail -1)
@@ -699,4 +707,120 @@ H=$W/h31; mkdir -p $H/q; E=$(env_for $H)
 (cd $KIT && $E ./install.sh >/dev/null 2>&1 && $E ./install.sh --project $H/q --remove-global-hooks >/dev/null 2>&1)
 chk "--remove-global-hooks убирает и rules-check из общего settings" '! grep -q "rules-check" $H/.claude/settings.json'
 
+echo "== 20. две памяти с одинаковым именем родителя: обе в копии, без молчаливого пропуска"
+H=$W/h27; E=$(env_for $H); mkdir -p $H/.config/agent-memory-kit
+A=$W/lib/work/a/memory; C=$W/lib/other/a/memory; mkdir -p $A $C
+printf -- '---\nname: first\ndescription: d\n---\nПЕРВЫЙ\n' > $A/MEMORY.md
+printf -- '---\nname: second\ndescription: d\n---\nВТОРОЙ\n' > $C/MEMORY.md
+printf '%s\n%s\n' "$A" "$C" > $H/.config/agent-memory-kit/projects
+env -i HOME=$H PATH=/usr/bin:/bin LANG=C.UTF-8 "$KIT/bin/memory-sync" --no-push > $W/sync20.txt 2>&1; B=$H/agent-brain
+chk "одна память без хуков, команд и CLAUDE.md: код 0 и коммит есть" '[[ -n "$(git -C $B log --oneline 2>/dev/null | head -1)" && -n "$(git -C $B ls-files "memory/a/MEMORY.md")" ]] && ! grep -q "commit не прошёл" $W/sync20.txt'
+chk "два каталога с одним именем родителя: в копии оба" '[[ -n "$(grep -rl "ПЕРВЫЙ" $B/memory | head -1)" && -n "$(grep -rl "ВТОРОЙ" $B/memory | head -1)" ]]'
+chk "второй каталог получил имя с отпечатком" '[[ $(ls $B/memory | wc -l) -eq 2 && -d $B/memory/a && -n "$(ls -d $B/memory/a-?????? 2>/dev/null)" ]]'
+chk "про совпадение сказано человеку, а не только в журнал" 'grep -q "две памяти с именем a" $W/sync20.txt'
+printf '%s\n%s\n' "$A" "$A" > $H/.config/agent-memory-kit/projects
+$E "$KIT/bin/memory-sync" --no-push >/dev/null 2>&1
+chk "один каталог дважды в списке - по-прежнему один в копии, без отпечатка" '[[ $(ls $B/memory | wc -l) -eq 1 && -d $B/memory/a ]]'
+printf '%s\n%s\n' "$A" "$C" > $H/.config/agent-memory-kit/projects
+$E "$KIT/bin/memory-sync" --no-push >/dev/null 2>&1; $E "$KIT/bin/memory-sync" --no-push >/dev/null 2>&1
+chk "повторные прогоны не задваивают и не теряют ни одну память" '[[ $(ls $B/memory | wc -l) -eq 2 && -n "$(git -C $B ls-files "memory/*/MEMORY.md")" ]]'
+
+echo "== 21. аудит 06.12: обходы guard, ключи команд, пустой список проектов, секреты, rules-check, вхолостую"
+H=$W/h32; mkdir -p $H/p; E=$(env_for $H)
+(cd $KIT && $E ./install.sh --project $H/p > $W/inst32.txt 2>&1)
+M=$H/.claude/projects/$(echo $H/p | sed 's/[^A-Za-z0-9]/-/g')/memory
+G=$H/p/.claude/hooks/guard-bash.py
+for c in "rm -rf //" "rm -rf /." "rm -rf /.." "rm -rf ~/." "rm -rf \$HOME/." "rm -rf /root/." "rm -rf /r*" "rm -rf /.*" \
+         "rm -rf \$(echo /)" "rm -rf \"\$(printf /)\"" "rm -rf \`echo /\`" "git push origin :main" "git push origin --delete main" "git push -d origin master" "rm -rf /mnt/*" "rm -rf /run"; do
+  # код 2 хук отдаёт и при своём сбое - проверяем ещё и причину: сработало правило, а не авария
+  inp "$c" | python3 $G 2>$W/g21.txt; rc=$?
+  chk "блок: $c" '[[ $rc -eq 2 ]] && grep -qE "Заблокировано хуком guard-bash: (рекурсивное удаление|удаление ветки)" $W/g21.txt'
+done
+for c in "rm -rf ~/.cache/foo" "rm -rf ~/.config" "rm -r /tmp/x*" "rm -rf /var/tmp/foo" "rm x.txt; ls \$(pwd)" \
+         "git push origin --delete feature-x" "git push origin :feature-main" "ls / && rm -rf ./build" "rm -rf \"\$(mktemp -d)\"" "rm -rf node_modules"; do
+  inp "$c" | python3 $G 2>/dev/null; chk "проходит: $c" '[[ $? -eq 0 ]]'
+done
+chk "без --project установщик предупреждает про домашний каталог" '(cd $KIT && $E ./install.sh --dry-run 2>&1) | grep -q "без --project"'
+chk "сверка в конце установки - для поставленного проекта" '! grep -q "для $KIT" $W/inst32.txt && grep -q "Готово" $W/inst32.txt'
+# ключи команд: справка - код 0 без действия, неизвестный ключ - отказ
+o=$($E memory-sync --help 2>&1); rc=$?
+chk "memory-sync --help: справка, ничего не собрано" '[[ $rc -eq 0 && "$o" == *"memory-sync - "* && ! -d $H/agent-brain ]]'
+o=$($E memory-sync --bogus 2>&1); rc=$?
+chk "memory-sync --bogus: отказ кодом 2, ничего не собрано" '[[ $rc -eq 2 && "$o" == *"неизвестный ключ"* && ! -d $H/agent-brain ]]'
+for c in memory-find memory-lint memory-stale memory-new skills-rotate rules-check memory-find-hook; do
+  o=$(cd $H/p && $E $c --help 2>&1 </dev/null); rc=$?
+  chk "$c --help: код 0 и справка" '[[ $rc -eq 0 && "$o" == *"$c - "* ]]'
+done
+for c in memory-find memory-lint memory-stale skills-rotate memory-find-hook; do
+  o=$(cd $H/p && $E $c --bogus 2>&1 </dev/null); rc=$?
+  chk "$c --bogus: отказ" '[[ $rc -ne 0 && "$o" != *Traceback* && ( "$o" == *"неизвестный ключ"* || "$o" == *"неверн"* ) ]]'
+done
+o=$(cd $H/p && $E memory-new 2>&1 </dev/null); chk "memory-new без аргументов - по-русски" '[[ "$o" == *"не заданы обязательные"* && "$o" != *"required"* ]]'
+o=$(cd $H/p && echo "текст" | $E memory-new n32 --desc d --type project --area example --title T32 2>&1)
+chk "memory-new --area без префикса area-" '[[ -f $M/n32.md ]] && grep -q "(n32.md)" $M/area-example.md'
+# memory-find --selftest без заметок - не OK
+EM=$W/empty-mem32; mkdir -p $EM; echo "# M" > $EM/MEMORY.md
+o=$($E MEM_DIR=$EM memory-find --selftest 2>&1); rc=$?
+chk "memory-find --selftest без заметок - FAIL, а не OK" '[[ $rc -ne 0 && "$o" == *FAIL* ]]'
+# memory-lint: проверки индекса и ссылок
+printf -- '---\nname: orphan32\ndescription: d\n---\nx\n' > $M/orphan32.md
+echo '- [Пропавшая](lost32.md) - x' >> $M/area-example.md
+o=$(cd $H/p && $E memory-lint 2>&1)
+chk "memory-lint: заметка без строки индекса" '[[ "$o" == *"нет в индексе"*orphan32* ]]'
+chk "memory-lint: строка индекса без файла" '[[ "$o" == *"строка индекса без файла"*lost32* ]]'
+rm -f $M/orphan32.md; sed -i '/lost32/d' $M/area-example.md
+# memory-sync: пустой список проектов не стирает копию
+$E memory-sync --no-push >/dev/null 2>&1; B=$H/agent-brain
+n0=$(git -C $B ls-files "memory/*" | wc -l)
+cp $H/.config/agent-memory-kit/projects $W/projects32.bak; : > $H/.config/agent-memory-kit/projects
+o=$($E memory-sync --no-push 2>&1); rc=$?
+chk "пустой список проектов: копия не стёрта, код 1" '[[ $n0 -gt 0 && $rc -eq 1 && $(git -C $B ls-files "memory/*" | wc -l) -eq $n0 && -n "$(ls $B/memory)" && "$o" == *"копия не тронута"* ]]'
+cp $W/projects32.bak $H/.config/agent-memory-kit/projects
+# фильтр секретов: ключ с префиксом и суффиксом, значения с / ( $; ложные - пропуск
+i=0
+while IFS= read -r line; do i=$((i+1)); printf -- '---\nname: s%d\ndescription: d\n---\n%s\n' $i "$line" > $M/sec32-$i.md; done <<'TXT'
+SECRET_KEY=8f3k29dk3kd
+API_KEY_PROD=abcd1234efgh
+password: Pa55/word!
+password: P@ss(word)123
+password: $ecretPass99
+password: Sha1Secret99
+secret_token = abc/def123456789
+TXT
+j=0
+while IFS= read -r line; do j=$((j+1)); printf -- '---\nname: o%d\ndescription: d\n---\n%s\n' $j "$line" > $M/okk32-$j.md; done <<'TXT'
+token = os.getenv("TOKEN")
+password: ${DB_PASS}
+password: $DB_PASSWORD
+max_tokens = 16000000
+token_count = 16000000
+secret: secrets/db.txt
+пароль в адресе: proto://user@host/path
+token: authentication-flow-explained
+TXT
+$E memory-sync --no-push >/dev/null 2>&1
+n=$(git -C $B ls-files "memory/*/sec32-*" | wc -l); chk "секреты с префиксом, суффиксом и / ( \$ вырезаны (7)" '[[ $(grep -c "sec32-" $B/SECRETS-REMOVED.md) -eq 7 && $n -eq 0 ]]'
+n=$(git -C $B ls-files "memory/*/okk32-*" | wc -l); chk "переменные, вызовы, числа, пути, адреса и слова через дефис - не секрет (8)" '[[ $n -eq 8 ]]'
+rm -f $M/sec32-* $M/okk32-*
+# rules-check: перенаправление в /dev/null и 2>&1 - не запись в память
+RC=$H/.local/bin/rules-check
+bash_cmd() { python3 -c 'import json,sys; print(json.dumps({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":sys.argv[1]}}]}}))' "$1"; }
+k=0   # --unsaved помнит прочитанное по имени журнала - у каждого случая свой журнал
+for c in "grep x $M/a.md 2>/dev/null" "cat $M/a.md 2>&1" "ls $M/ > /dev/null"; do
+  k=$((k+1)); J=$W/j32-$k.jsonl; { u 1; u 2; bash_cmd "$c"; u 3; } > $J
+  chk "rules-check: «$c» - не запись" '[[ "$($E $RC --unsaved $J)" == 3 ]]'
+done
+J=$W/j32-w.jsonl; { u 1; u 2; bash_cmd "echo x >> $M/a.md 2>/dev/null"; u 3; } > $J
+chk "rules-check: дописывание в файл памяти - запись" '[[ "$($E $RC --unsaved $J)" == 1 ]]'
+# skills-rotate: вхолостую ничего не пишет, --back возвращает
+H=$W/h33; mkdir -p $H/.claude/skills/s1 $H/.claude/skills-off/s2; E=$(env_for $H)
+printf -- '---\nname: s1\ndescription: d\n---\n' > $H/.claude/skills/s1/SKILL.md; printf -- '---\nname: s2\ndescription: d\n---\n' > $H/.claude/skills-off/s2/SKILL.md
+mv $H/.claude/skills-off $W/off33
+o=$($E $KIT/bin/skills-rotate 2>&1); rc=$?
+chk "skills-rotate вхолостую: ни состояния, ни каталога skills-off" '[[ $rc -eq 0 && "$o" == *"убрать ("* && ! -e $H/.claude/skills-off ]]'
+mv $W/off33 $H/.claude/skills-off
+o=$($E $KIT/bin/skills-rotate --back s2 2>&1); rc=$?
+chk "skills-rotate --back: навык вернулся в список" '[[ $rc -eq 0 && -f $H/.claude/skills/s2/SKILL.md && ! -e $H/.claude/skills-off/s2 ]] && grep -q "\"s2\"" $H/.claude/skills-off/skills-rotate.json'
+
 echo; echo "ИТОГ: прошло $pass, не прошло $fail"
+[[ $fail -eq 0 ]] || exit 1      # провал виден и по коду выхода, а не только по строке
